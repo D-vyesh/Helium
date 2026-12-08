@@ -44,6 +44,22 @@ public class MarketStateControlService {
             .orElse(MarketMatchingStatus.ACTIVE);
     }
 
+    /** Status, manual-halt flag and when the status last changed; a never-traded market is ACTIVE. */
+    @Transactional(readOnly = true)
+    public MarketStateView view(String marketSymbol) {
+        String market = MatchingText.market(marketSymbol);
+        return stateRepository.findById(market)
+            .map(state -> new MarketStateView(market, state.status(), state.manualHalt(), state.statusChangedAt()))
+            .orElseGet(() -> new MarketStateView(market, MarketMatchingStatus.ACTIVE, false, null));
+    }
+
+    public record MarketStateView(
+        String marketSymbol,
+        MarketMatchingStatus status,
+        boolean manualHalt,
+        java.time.Instant statusChangedAt
+    ) {}
+
     @Transactional
     public void startAuction(MatchingCommandPort.StartAuctionCommand command) {
         MarketMatchingState state = stateRepository.findById(command.marketSymbol())

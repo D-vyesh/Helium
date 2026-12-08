@@ -98,6 +98,25 @@ public class GovernanceApprovalService {
         return approvalRepository.save(request);
     }
 
+    /** Most recent 200 requests, optionally only those with {@code status}. */
+    @Transactional(readOnly = true)
+    public List<ApprovalRequest> list(ApprovalRequest.Status status) {
+        return status == null
+            ? approvalRepository.findTop200ByOrderByCreatedAtDesc()
+            : approvalRepository.findTop200ByStatusOrderByCreatedAtDesc(status);
+    }
+
+    @Transactional(readOnly = true)
+    public ApprovalRequest find(UUID requestId) {
+        return approvalRepository.findById(requestId)
+            .orElseThrow(() -> new IllegalArgumentException("Request not found"));
+    }
+
+    /** Request types that have a handler, i.e. that do something when approved. */
+    public java.util.Set<String> supportedRequestTypes() {
+        return java.util.Collections.unmodifiableSet(new java.util.TreeSet<>(handlers.keySet()));
+    }
+
     private void notifyApprovers(String requestType, Role checkerRole, UUID requestId) {
         try {
             List<RoleGrant> grants = roleGrantRepository.findAllByRoleAndRevokedAtIsNull(checkerRole);
