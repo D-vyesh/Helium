@@ -99,4 +99,22 @@ public class RegistrationTransactionService {
         );
         return account.id();
     }
+
+    /** Suspends a new account that registration screening flagged, pending compliance review. */
+    @Transactional
+    public void holdForComplianceReview(UUID userId, SecurityContextData securityContext) {
+        UserAccount account = userAccountRepository.findByIdForUpdate(userId)
+            .orElseThrow(() -> new AuthValidationException("user account was not found"));
+        if (account.status() == com.helium.core.authuser.domain.UserAccountStatus.SUSPENDED) {
+            return;
+        }
+        account.suspend(clock.instant());
+        auditService.record(
+            SecurityAuditEventType.ACCOUNT_SUSPENDED,
+            userId,
+            null,
+            securityContext,
+            "held for compliance review after registration screening"
+        );
+    }
 }

@@ -31,4 +31,7 @@ public interface TotpPort {
 
     /** Verify an enabled TOTP factor before a high-risk account action. */
     void verifySensitiveAction(UUID userId, String totpCode, SecurityContextData securityContext);
+
+    /** True when the user has TOTP MFA switched on. */
+    boolean isEnabled(UUID userId);
 }

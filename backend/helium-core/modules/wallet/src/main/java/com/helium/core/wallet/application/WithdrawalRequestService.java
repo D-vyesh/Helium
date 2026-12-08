@@ -39,6 +39,8 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
     private final WithdrawalAddressValidator withdrawalAddressValidator;
     private final WithdrawalAuthorizationService withdrawalAuthorizationService;
     private final WithdrawalQueueService withdrawalQueueService;
+    private final WithdrawalWhitelistService whitelistService;
+    private final WithdrawalSanctionsScreening sanctionsScreening;
     private final Clock clock;
 
     public WithdrawalRequestService(
@@ -54,6 +56,8 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
         WithdrawalAddressValidator withdrawalAddressValidator,
         WithdrawalAuthorizationService withdrawalAuthorizationService,
         WithdrawalQueueService withdrawalQueueService,
+        WithdrawalWhitelistService whitelistService,
+        WithdrawalSanctionsScreening sanctionsScreening,
         Clock clock
     ) {
         this.withdrawalRepository = withdrawalRepository;
@@ -68,6 +72,8 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
         this.withdrawalAddressValidator = withdrawalAddressValidator;
         this.withdrawalAuthorizationService = withdrawalAuthorizationService;
         this.withdrawalQueueService = withdrawalQueueService;
+        this.whitelistService = whitelistService;
+        this.sanctionsScreening = sanctionsScreening;
         this.clock = clock;
     }
 
@@ -111,6 +117,8 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
             return WithdrawalApprovalService.toView(existing);
         }
         requireActiveUser(userId);
+        whitelistService.requireAllowedDestination(userId, network.networkCode(), destinationAddress, command.destinationMemo());
+        sanctionsScreening.requireNotSanctioned(userId, asset.code(), network.networkCode(), destinationAddress, "withdrawal request");
 
         LedgerPostingResult reserve = reserveFunds(command, userId, actorId, asset, network, amount);
         Withdrawal withdrawal = withdrawalRepository.save(Withdrawal.request(

@@ -87,6 +87,9 @@ helium:
     enabled: ${HELIUM_OUTBOX_ENABLED:true}
     poll-interval-ms: ${HELIUM_OUTBOX_POLL_INTERVAL_MS:1000}
   wallet:
+    whitelist:
+      # Waiting period before a new allowlist address is usable, and before switching enforcement off takes effect.
+      activation-delay: ${HELIUM_WITHDRAWAL_WHITELIST_DELAY:24h}
     chain-monitor:
       enabled: ${HELIUM_WALLET_CHAIN_MONITOR_ENABLED:false}
     custody:

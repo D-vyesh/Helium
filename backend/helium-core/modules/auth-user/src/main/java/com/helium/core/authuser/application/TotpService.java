@@ -266,6 +266,12 @@ public class TotpService implements TotpPort {
         auditService.record(SecurityAuditEventType.MFA_SENSITIVE_ACTION_VERIFIED, userId, null, securityContext, "sensitive action MFA verified");
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isEnabled(UUID userId) {
+        return mfaMethodRepository.existsByUserIdAndStatus(userId, MfaStatus.ENABLED);
+    }
+
     /** Create an MFA session token for the login challenge flow. */
     @Transactional
     public String createMfaSession(UUID userId) {

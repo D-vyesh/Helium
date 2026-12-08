@@ -42,6 +42,11 @@ public class HttpSanctionsScreeningProvider implements SanctionsScreeningProvide
     }
 
     @Override
+    public boolean isConfigured() {
+        return configured;
+    }
+
+    @Override
     public boolean isUserSanctioned(UUID userId, String fullName, String countryCode) {
         return screened("user", Map.of(
             "userId", userId.toString(),
