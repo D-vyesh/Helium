@@ -10,9 +10,7 @@ public record EmailProperties(
     boolean enabled
 ) {
     public EmailProperties {
-        if (fromAddress == null || fromAddress.isBlank()) {
-            fromAddress = "noreply@helium.exchange";
-        }
+        // A blank fromAddress is kept: ResendEmailService then falls back to Resend's test sender.
         if (fromName == null || fromName.isBlank()) {
             fromName = "HELIUM Exchange";
         }

@@ -25,17 +25,6 @@ spring:
   threads:
     virtual:
       enabled: true
-  mail:
-    host: ${HELIUM_SMTP_HOST:localhost}
-    port: ${HELIUM_SMTP_PORT:1025}
-    username: ${HELIUM_SMTP_USERNAME:}
-    password: ${HELIUM_SMTP_PASSWORD:}
-    properties:
-      mail:
-        smtp:
-          auth: ${HELIUM_SMTP_AUTH:false}
-          starttls:
-            enable: ${HELIUM_SMTP_STARTTLS:false}
 
 server:
   port: ${HELIUM_HTTP_PORT:${PORT:8080}}
@@ -64,9 +53,12 @@ management:
 
 helium:
   environment: ${HELIUM_ENVIRONMENT:local}
+  cors:
+    # Comma-separated origin patterns allowed for REST (CORS) and WebSocket handshakes.
+    allowed-origin-patterns: ${HELIUM_CORS_ALLOWED_ORIGIN_PATTERNS:http://localhost:*,https://*.helium.exchange,https://*.vercel.app,https://*.onrender.com}
   email:
     enabled: ${HELIUM_EMAIL_ENABLED:true}
-    from-address: ${HELIUM_EMAIL_FROM:noreply@helium.exchange}
+    from-address: ${HELIUM_EMAIL_FROM:}
     from-name: ${HELIUM_EMAIL_FROM_NAME:HELIUM Exchange}
     base-url: ${HELIUM_EMAIL_BASE_URL:http://localhost:3000}
   auth:

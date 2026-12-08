@@ -15,12 +15,15 @@ public class WebSocketConfiguration implements WebSocketConfigurer {
     private final MarketDataWebSocketHandler handler;
     private final TradingWebSocketHandler tradingHandler;
     private final NotificationWebSocketHandler notificationHandler;
+    private final String[] originPatterns;
 
     public WebSocketConfiguration(
         MarketDataWebSocketHandler handler,
         TradingWebSocketHandler tradingHandler,
-        NotificationWebSocketHandler notificationHandler
+        NotificationWebSocketHandler notificationHandler,
+        @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://*.vercel.app,https://*.onrender.com}") String originPatterns
     ) {
+        this.originPatterns = ApiConfiguration.parseOriginPatterns(originPatterns).toArray(String[]::new);
         this.handler = handler;
         this.tradingHandler = tradingHandler;
         this.notificationHandler = notificationHandler;
@@ -35,11 +38,11 @@ public class WebSocketConfiguration implements WebSocketConfigurer {
                 "/ws/markets/{symbol}/ticker",
                 "/ws/markets/{symbol}/candles"
             )
-            .setAllowedOriginPatterns("http://localhost:*", "https://*.helium.exchange");
+            .setAllowedOriginPatterns(originPatterns);
         registry.addHandler(tradingHandler, "/ws/trading/orders")
-            .setAllowedOriginPatterns("http://localhost:*", "https://*.helium.exchange");
+            .setAllowedOriginPatterns(originPatterns);
         registry.addHandler(notificationHandler, "/ws/notifications")
-            .setAllowedOriginPatterns("http://localhost:*", "https://*.helium.exchange");
+            .setAllowedOriginPatterns(originPatterns);
         log.info("Public market-data and private account WebSocket handlers registered");
     }
 }
