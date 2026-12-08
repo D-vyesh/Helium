@@ -55,9 +55,13 @@ public class MarketDataApiController {
     }
 
     @GetMapping("/{symbol}/candles")
-    public List<CandleResponse> candles(@PathVariable String symbol, @RequestParam(defaultValue = "1m") String interval) {
+    public List<CandleResponse> candles(
+        @PathVariable String symbol,
+        @RequestParam(defaultValue = "1m") String interval,
+        @RequestParam(required = false) Integer limit
+    ) {
         ensureSupported(symbol);
-        List<CandleResponse> candles = marketData.candles(symbol, interval);
+        List<CandleResponse> candles = marketData.candles(symbol, interval, limit);
         if (candles.isEmpty()) {
             throw unavailable(symbol, "candles");
         }

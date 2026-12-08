@@ -16,7 +16,8 @@ public record LiveMarketDataProperties(
     Duration cacheTtl,
     int orderBookLimit,
     int tradeLimit,
-    int candleLimit
+    int candleLimit,
+    Duration historicalCandleTtl
 ) {
     public LiveMarketDataProperties {
         if (restBaseUrl == null || restBaseUrl.isBlank()) {
@@ -36,5 +37,8 @@ public record LiveMarketDataProperties(
         orderBookLimit = orderBookLimit <= 0 ? 100 : Math.min(orderBookLimit, 5000);
         tradeLimit = tradeLimit <= 0 ? 80 : Math.min(tradeLimit, 1000);
         candleLimit = candleLimit <= 0 ? 240 : Math.min(candleLimit, 1000);
+        historicalCandleTtl = historicalCandleTtl == null || historicalCandleTtl.isNegative() || historicalCandleTtl.isZero()
+            ? Duration.ofSeconds(30)
+            : historicalCandleTtl;
     }
 }

@@ -156,6 +156,8 @@ helium:
       order-book-limit: ${HELIUM_MARKET_DATA_ORDER_BOOK_LIMIT:100}
       trade-limit: ${HELIUM_MARKET_DATA_TRADE_LIMIT:80}
       candle-limit: ${HELIUM_MARKET_DATA_CANDLE_LIMIT:240}
+      # How long on-demand (non-1m or large-limit) candle fetches from Binance are cached.
+      historical-candle-ttl: ${HELIUM_MARKET_DATA_HISTORICAL_CANDLE_TTL:30s}
   trading:
     circuit-breaker:
       enabled: ${HELIUM_CIRCUIT_BREAKER_ENABLED:true}

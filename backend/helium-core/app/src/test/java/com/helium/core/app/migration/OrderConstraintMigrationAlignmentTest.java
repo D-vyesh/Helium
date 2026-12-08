@@ -58,7 +58,7 @@ class OrderConstraintMigrationAlignmentTest {
     private static Set<String> allowedValues(String constraint) throws IOException {
         String sql = migration();
         Matcher matcher = Pattern.compile(
-            "add constraint " + constraint + "\s+check\s*\((.*?)\);",
+            "add constraint " + constraint + "[ \\t\\r\\n]+check[ \\t\\r\\n]*[(](.*?)[)];",
             Pattern.DOTALL | Pattern.CASE_INSENSITIVE
         ).matcher(sql);
         assertThat(matcher.find()).as("constraint %s is re-created in %s", constraint, MIGRATION).isTrue();
