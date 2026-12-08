@@ -43,4 +43,55 @@ class ProductionReadinessValidatorTest {
         assertThatCode(() -> validator.run(new DefaultApplicationArguments(new String[0])))
             .doesNotThrowAnyException();
     }
+
+    @Test
+    void stagingNeedsRealSecretsButNotTheProductionIntegrations() {
+        MockEnvironment environment = new MockEnvironment()
+            .withProperty("HELIUM_JWT_SECRET", "a-secure-staging-jwt-secret-that-is-long-enough")
+            .withProperty("HELIUM_TOTP_ENCRYPTION_KEY", "a-secure-staging-totp-key-that-is-long-enough")
+            .withProperty("HELIUM_API_KEY_PEPPER", "a-secure-staging-api-pepper-that-is-long-enough");
+        environment.setActiveProfiles("staging");
+
+        assertThatCode(() -> new ProductionReadinessValidator(environment).run(new DefaultApplicationArguments(new String[0])))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void stagingRejectsTheShippedTotpKey() {
+        MockEnvironment environment = new MockEnvironment()
+            .withProperty("HELIUM_JWT_SECRET", "a-secure-staging-jwt-secret-that-is-long-enough")
+            .withProperty("HELIUM_TOTP_ENCRYPTION_KEY", "local-totp-encryption-key-32bytes!!")
+            .withProperty("HELIUM_API_KEY_PEPPER", "a-secure-staging-api-pepper-that-is-long-enough");
+        environment.setActiveProfiles("staging");
+
+        assertThatThrownBy(() -> new ProductionReadinessValidator(environment).run(new DefaultApplicationArguments(new String[0])))
+            .hasMessageStartingWith("Staging readiness validation failed")
+            .hasMessageContaining("HELIUM_TOTP_ENCRYPTION_KEY")
+            .hasMessageNotContaining("HELIUM_BTC_RPC_NODES");
+    }
+
+    @Test
+    void rejectsShippedDefaultsEvenWhenTheResolvedPropertyComesFromApplicationYml() {
+        MockEnvironment environment = new MockEnvironment()
+            .withProperty("HELIUM_JWT_SECRET", "a-secure-staging-jwt-secret-that-is-long-enough")
+            .withProperty("HELIUM_TOTP_ENCRYPTION_KEY", "a-secure-staging-totp-key-that-is-long-enough")
+            .withProperty("HELIUM_API_KEY_PEPPER", "a-secure-staging-api-pepper-that-is-long-enough")
+            .withProperty("helium.auth.totp-encryption-key", "local-totp-encryption-key-32bytes!!");
+        environment.setActiveProfiles("staging");
+
+        assertThatThrownBy(() -> new ProductionReadinessValidator(environment).run(new DefaultApplicationArguments(new String[0])))
+            .hasMessageContaining("helium.auth.totp-encryption-key");
+    }
+
+    @Test
+    void productionRejectsTheShippedTotpKeyToo() {
+        MockEnvironment environment = new MockEnvironment()
+            .withProperty("HELIUM_TOTP_ENCRYPTION_KEY", "local-totp-encryption-key-32bytes!!");
+        environment.setActiveProfiles("production");
+
+        assertThatThrownBy(() -> new ProductionReadinessValidator(environment).run(new DefaultApplicationArguments(new String[0])))
+            .hasMessageStartingWith("Production readiness validation failed")
+            .hasMessageContaining("HELIUM_TOTP_ENCRYPTION_KEY")
+            .hasMessageContaining("HELIUM_BTC_RPC_NODES");
+    }
 }

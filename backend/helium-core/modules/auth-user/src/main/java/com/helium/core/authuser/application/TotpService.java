@@ -125,11 +125,16 @@ public class TotpService implements TotpPort {
             () -> totpSecretRepository.save(TotpSecret.create(userId, encrypted, now))
         );
 
-        // Ensure a PENDING MFA method exists
-        if (!mfaMethodRepository.existsByUserIdAndStatus(userId, MfaStatus.PENDING)
-            && !mfaMethodRepository.existsByUserIdAndStatus(userId, MfaStatus.ENABLED)) {
-            mfaMethodRepository.save(MfaMethod.pendingTotp(userId, now));
-        }
+        // Ensure an MFA method exists. There is one row per user and type, so a method that was
+        // disabled goes back to PENDING instead of inserting a second row. The replay counter belongs
+        // to the old secret and starts afresh with the new one.
+        mfaMethodRepository.findByUserIdAndType(userId, MfaType.TOTP).ifPresentOrElse(
+            method -> {
+                method.restartSetup();
+                method.resetTotpCounter();
+            },
+            () -> mfaMethodRepository.save(MfaMethod.pendingTotp(userId, now))
+        );
 
         String issuer = "HELIUM";
         String otpAuthUrl = String.format(
@@ -145,13 +150,10 @@ public class TotpService implements TotpPort {
     @Override
     @Transactional
     public TotpConfirmResult confirmSetup(UUID userId, String totpCode, SecurityContextData securityContext) {
-        TotpSecret totpSecret = totpSecretRepository.findByUserId(userId)
-            .orElseThrow(() -> new AuthValidationException("TOTP setup has not been initiated"));
-        String rawSecret = decrypt(totpSecret.encryptedSecret());
-
-        if (!verifyTotp(rawSecret, totpCode)) {
-            throw new AuthValidationException("TOTP code is invalid");
+        if (totpSecretRepository.findByUserId(userId).isEmpty()) {
+            throw new AuthValidationException("TOTP setup has not been initiated");
         }
+        requireFreshTotp(userId, totpCode);
 
         Instant now = clock.instant();
         // Activate the MFA method
@@ -171,11 +173,7 @@ public class TotpService implements TotpPort {
     @Override
     @Transactional
     public void disable(UUID userId, String totpCode, SecurityContextData securityContext) {
-        TotpSecret totpSecret = totpSecretRepository.findByUserId(userId)
-            .orElseThrow(() -> new AuthValidationException("TOTP is not configured"));
-        if (!verifyTotp(decrypt(totpSecret.encryptedSecret()), totpCode)) {
-            throw new AuthValidationException("TOTP code is invalid");
-        }
+        requireFreshTotp(userId, totpCode);
         Instant now = clock.instant();
         mfaMethodRepository.findByUserIdAndType(userId, MfaType.TOTP).ifPresent(method -> method.disable(now));
         backupCodeRepository.deleteAllByUserId(userId);
@@ -197,12 +195,11 @@ public class TotpService implements TotpPort {
             throw new AuthValidationException("account cannot authenticate");
         }
 
-        TotpSecret totpSecret = totpSecretRepository.findByUserId(userId)
-            .orElseThrow(() -> new AuthValidationException("TOTP is not configured"));
-        if (!verifyTotp(decrypt(totpSecret.encryptedSecret()), totpCode)) {
-            loginAttemptHistoryService.record(userId, account.email(), false, "invalid TOTP code", securityContext);
-            auditService.record(SecurityAuditEventType.AUTH_LOGIN_FAILED, userId, null, securityContext, "invalid TOTP code");
-            throw new AuthValidationException("TOTP code is invalid");
+        TotpCheck check = consumeTotp(userId, totpCode);
+        if (check != TotpCheck.ACCEPTED) {
+            loginAttemptHistoryService.record(userId, account.email(), false, check.reason(), securityContext);
+            auditService.record(SecurityAuditEventType.AUTH_LOGIN_FAILED, userId, null, securityContext, check.reason());
+            throw new AuthValidationException(check.message());
         }
 
         return createSession(userId, account, securityContext, now);
@@ -245,11 +242,7 @@ public class TotpService implements TotpPort {
     @Override
     @Transactional
     public List<String> regenerateBackupCodes(UUID userId, String totpCode, SecurityContextData securityContext) {
-        TotpSecret totpSecret = totpSecretRepository.findByUserId(userId)
-            .orElseThrow(() -> new AuthValidationException("TOTP is not configured"));
-        if (!verifyTotp(decrypt(totpSecret.encryptedSecret()), totpCode)) {
-            throw new AuthValidationException("TOTP code is invalid");
-        }
+        requireFreshTotp(userId, totpCode);
         Instant now = clock.instant();
         List<String> rawCodes = generateBackupCodes();
         backupCodeRepository.deleteAllByUserId(userId);
@@ -269,11 +262,7 @@ public class TotpService implements TotpPort {
         if (!enabled) {
             throw new AuthValidationException("enabled TOTP MFA is required for this action");
         }
-        TotpSecret totpSecret = totpSecretRepository.findByUserId(userId)
-            .orElseThrow(() -> new AuthValidationException("TOTP is not configured"));
-        if (!verifyTotp(decrypt(totpSecret.encryptedSecret()), totpCode)) {
-            throw new AuthValidationException("TOTP code is invalid");
-        }
+        requireFreshTotp(userId, totpCode);
         auditService.record(SecurityAuditEventType.MFA_SENSITIVE_ACTION_VERIFIED, userId, null, securityContext, "sensitive action MFA verified");
     }
 
@@ -287,16 +276,87 @@ public class TotpService implements TotpPort {
 
     // ---- TOTP RFC 6238 ----
 
+    /** Checks a code against a secret without recording its use. Login and settings flows use {@link #consumeTotp}. */
     public boolean verifyTotp(String base32Secret, String code) {
-        if (code == null || code.length() != TOTP_DIGITS) return false;
+        return matchTotp(base32Secret, code, null).matched();
+    }
+
+    /**
+     * Verifies {@code code} for the user and records its time step, so the same code (or an older one)
+     * cannot be used again. The MFA method row is locked first, so two requests racing with one code
+     * are serialized and only the first succeeds.
+     */
+    TotpCheck consumeTotp(UUID userId, String code) {
+        MfaMethod method = mfaMethodRepository.findByUserIdAndType(userId, MfaType.TOTP)
+            .orElseThrow(() -> new AuthValidationException("TOTP is not configured"));
+        TotpSecret totpSecret = totpSecretRepository.findByUserId(userId)
+            .orElseThrow(() -> new AuthValidationException("TOTP is not configured"));
+        TotpMatch match = matchTotp(decrypt(totpSecret.encryptedSecret()), code, method.lastUsedCounter());
+        if (match.replayed()) {
+            return TotpCheck.REPLAYED;
+        }
+        if (!match.matched()) {
+            return TotpCheck.INVALID;
+        }
+        if (!method.acceptTotpCounter(match.counter())) {
+            return TotpCheck.REPLAYED;
+        }
+        return TotpCheck.ACCEPTED;
+    }
+
+    private void requireFreshTotp(UUID userId, String code) {
+        TotpCheck check = consumeTotp(userId, code);
+        if (check != TotpCheck.ACCEPTED) {
+            throw new AuthValidationException(check.message());
+        }
+    }
+
+    /**
+     * Finds the time step within the window whose code equals {@code code}. A step after
+     * {@code lastUsedCounter} wins over one at or before it, so a fresh code is never mistaken for a
+     * replay when two steps happen to share a code.
+     */
+    private TotpMatch matchTotp(String base32Secret, String code, Long lastUsedCounter) {
+        if (code == null || code.length() != TOTP_DIGITS) return TotpMatch.NO_MATCH;
         long counter = clock.instant().getEpochSecond() / TOTP_STEP_SECONDS;
         byte[] key = base32Decode(base32Secret);
+        boolean replayed = false;
         for (int i = -TOTP_WINDOW; i <= TOTP_WINDOW; i++) {
-            if (generateTotp(key, counter + i).equals(code)) {
-                return true;
+            long candidate = counter + i;
+            if (generateTotp(key, candidate).equals(code)) {
+                if (lastUsedCounter == null || candidate > lastUsedCounter) {
+                    return TotpMatch.at(candidate);
+                }
+                replayed = true;
             }
         }
-        return false;
+        return replayed ? TotpMatch.REPLAYED : TotpMatch.NO_MATCH;
+    }
+
+    enum TotpCheck {
+        ACCEPTED(null, null),
+        INVALID("TOTP code is invalid", "invalid TOTP code"),
+        REPLAYED("TOTP code has already been used; wait for the next code", "replayed TOTP code");
+
+        private final String message;
+        private final String reason;
+
+        TotpCheck(String message, String reason) {
+            this.message = message;
+            this.reason = reason;
+        }
+
+        String message() { return message; }
+        String reason() { return reason; }
+    }
+
+    private record TotpMatch(long counter, boolean matched, boolean replayed) {
+        static final TotpMatch NO_MATCH = new TotpMatch(-1, false, false);
+        static final TotpMatch REPLAYED = new TotpMatch(-1, false, true);
+
+        static TotpMatch at(long counter) {
+            return new TotpMatch(counter, true, false);
+        }
     }
 
     private String generateTotp(byte[] key, long counter) {

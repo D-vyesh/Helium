@@ -1,5 +1,7 @@
 package com.helium.core.authuser.application;
 
+import com.helium.core.authuser.domain.Credential;
+import com.helium.core.authuser.infrastructure.CredentialRepository;
 import com.helium.core.authuser.domain.AuthValidationException;
 import com.helium.core.authuser.domain.EmailVerificationToken;
 import com.helium.core.authuser.domain.SecurityAuditEventType;
@@ -20,6 +22,7 @@ public class EmailVerificationService implements EmailVerificationPort {
 
     private final UserAccountRepository userAccountRepository;
     private final EmailVerificationTokenRepository tokenRepository;
+    private final CredentialRepository credentialRepository;
     private final TokenCodec tokenCodec;
     private final SecurityAuditService auditService;
     private final EmailService emailService;
@@ -28,6 +31,7 @@ public class EmailVerificationService implements EmailVerificationPort {
     public EmailVerificationService(
         UserAccountRepository userAccountRepository,
         EmailVerificationTokenRepository tokenRepository,
+        CredentialRepository credentialRepository,
         TokenCodec tokenCodec,
         SecurityAuditService auditService,
         EmailService emailService,
@@ -35,6 +39,7 @@ public class EmailVerificationService implements EmailVerificationPort {
     ) {
         this.userAccountRepository = userAccountRepository;
         this.tokenRepository = tokenRepository;
+        this.credentialRepository = credentialRepository;
         this.tokenCodec = tokenCodec;
         this.auditService = auditService;
         this.emailService = emailService;
@@ -105,6 +110,14 @@ public class EmailVerificationService implements EmailVerificationPort {
         UserAccount account = userAccountRepository.findByIdForUpdate(token.userId())
             .orElseThrow(() -> new AuthValidationException("user account was not found"));
         account.verifyEmail(now);
+        // A re-registration parks its password on its own token; only proving control of the mailbox
+        // with that very token makes it the account password.
+        token.pendingPasswordHash().ifPresent(pendingHash -> {
+            Credential credential = credentialRepository.findByUserId(account.id())
+                .orElseThrow(() -> new IllegalStateException("Missing credential for user"));
+            credential.changePassword(pendingHash, now);
+            credentialRepository.save(credential);
+        });
         tokenRepository.findAllByUserIdAndConsumedAtIsNull(account.id()).forEach(activeToken -> activeToken.invalidate(now));
         auditService.record(SecurityAuditEventType.AUTH_EMAIL_VERIFIED, account.id(), null, securityContext, "email verified");
     }
