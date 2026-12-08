@@ -78,6 +78,66 @@ class OrderTest {
         assertThrows(TradingValidationException.class, () -> order.accept(2, Instant.now()));
     }
 
+    @Test
+    void engineCancelsUnfilledRemainderOfOpenOrPartiallyFilledOrder() {
+        Order order = acceptedOrder("client-ioc");
+        order.applyFill(new BigDecimal("0.4"), 2, Instant.now());
+
+        order.cancel(3, Instant.now());
+
+        assertEquals(OrderStatus.CANCELLED, order.status());
+        assertEquals(new BigDecimal("0.6"), order.remainingQuantity());
+    }
+
+    @Test
+    void partiallyFilledOrderCanBeCancelledByUser() {
+        Order order = acceptedOrder("client-partial-cancel");
+        order.applyFill(new BigDecimal("0.4"), 2, Instant.now());
+
+        order.startCancellation(Instant.now());
+
+        assertEquals(OrderStatus.CANCEL_REQUESTED, order.status());
+    }
+
+    @Test
+    void stopReleasedWhileCancelRequestedKeepsWaitingForCancelConfirmation() {
+        Market market = Market.register("BTC-USD", "BTC", "USD", 2, 8, new BigDecimal("0.001"), new BigDecimal("10.0"), true, Instant.now());
+        Order order = Order.receive(UUID.randomUUID(), "client-stop", "hash-stop", "BTC-USD", OrderSide.BUY,
+            OrderType.STOP_LIMIT, TimeInForce.GTC, new BigDecimal("1.0"), new BigDecimal("50000.0"),
+            new BigDecimal("49000.0"), new BigDecimal("0.0010"), "USD", "test-policy", Instant.now());
+        order.validateAgainst(market, Instant.now());
+        order.markFundsReserved(Instant.now());
+        order.markSentToMatching(Instant.now());
+        order.accept(1, Instant.now());
+        assertEquals(OrderStatus.STOP_PENDING, order.status());
+
+        order.startCancellation(Instant.now());
+        order.accept(2, Instant.now());
+        assertEquals(OrderStatus.CANCEL_REQUESTED, order.status());
+
+        order.cancel(3, Instant.now());
+        assertEquals(OrderStatus.CANCELLED, order.status());
+    }
+
+    @Test
+    void terminalOrderCannotBeCancelledAgain() {
+        Order order = acceptedOrder("client-filled");
+        order.applyFill(new BigDecimal("1.0"), 2, Instant.now());
+
+        assertThrows(TradingValidationException.class, () -> order.cancel(3, Instant.now()));
+        assertThrows(TradingValidationException.class, () -> order.startCancellation(Instant.now()));
+    }
+
+    private static Order acceptedOrder(String clientOrderId) {
+        Market market = Market.register("BTC-USD", "BTC", "USD", 2, 8, new BigDecimal("0.001"), new BigDecimal("10.0"), true, Instant.now());
+        Order order = order(clientOrderId, "hash-" + clientOrderId);
+        order.validateAgainst(market, Instant.now());
+        order.markFundsReserved(Instant.now());
+        order.markSentToMatching(Instant.now());
+        order.accept(1, Instant.now());
+        return order;
+    }
+
     private static Order order() {
         return order("client1", "hash1");
     }

@@ -39,7 +39,7 @@ public class CancelOrderService {
         if (!order.marketSymbol().equals(marketSymbol)) {
             throw new MatchingValidationException("cancel market does not match order market");
         }
-        if (!order.matchable()) {
+        if (!order.cancellable()) {
             return;
         }
         long sequence = sequenceService.next(marketSymbol);
@@ -57,7 +57,7 @@ public class CancelOrderService {
         if (!order.marketSymbol().equals(marketSymbol)) {
             throw new MatchingValidationException("expire market does not match order market");
         }
-        if (!order.matchable()) {
+        if (!order.cancellable()) {
             return;
         }
         long sequence = sequenceService.next(marketSymbol);

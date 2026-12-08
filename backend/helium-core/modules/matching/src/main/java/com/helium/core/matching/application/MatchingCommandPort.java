@@ -20,8 +20,22 @@ public interface MatchingCommandPort {
         String timeInForce,
         BigDecimal quantity,
         BigDecimal limitPrice,
-        BigDecimal stopPrice   // null for LIMIT / MARKET / POST_ONLY
-    ) {}
+        BigDecimal stopPrice,  // null for LIMIT / MARKET / POST_ONLY
+        UUID ownerId           // order owner, used for self-trade prevention; may be null
+    ) {
+        public SubmitOrderCommand(
+            UUID orderId,
+            String marketSymbol,
+            String side,
+            String orderType,
+            String timeInForce,
+            BigDecimal quantity,
+            BigDecimal limitPrice,
+            BigDecimal stopPrice
+        ) {
+            this(orderId, marketSymbol, side, orderType, timeInForce, quantity, limitPrice, stopPrice, null);
+        }
+    }
 
     record CancelOrderCommand(
         UUID orderId,
@@ -33,9 +47,18 @@ public interface MatchingCommandPort {
         String marketSymbol
     ) {}
 
+    /**
+     * @param manual true when an administrator halts the market: the circuit-breaker scheduler
+     *               will not auto-resume it; only {@link #uncrossAndResume} lifts it.
+     */
     record HaltMarketCommand(
-        String marketSymbol
-    ) {}
+        String marketSymbol,
+        boolean manual
+    ) {
+        public HaltMarketCommand(String marketSymbol) {
+            this(marketSymbol, false);
+        }
+    }
 
     record StartAuctionCommand(
         String marketSymbol

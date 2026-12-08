@@ -248,6 +248,14 @@ public class Order {
         // STOP_LIMIT orders transition SENT_TO_MATCHING → STOP_PENDING on first acceptance;
         // when the stop fires the engine sends a second accepted event (the release offset)
         // and the order transitions STOP_PENDING → OPEN.
+        if (status == OrderStatus.CANCEL_REQUESTED && orderType == OrderType.STOP_LIMIT) {
+            // The stop was released while the user's cancel was in flight: record the release
+            // offset and keep waiting for the engine's cancel confirmation.
+            requireNextMatchingOffset(matchingOffset);
+            this.lastMatchingOffset = matchingOffset;
+            touch(now);
+            return;
+        }
         if (status == OrderStatus.STOP_PENDING) {
             requireNextMatchingOffset(matchingOffset);
             this.status = OrderStatus.OPEN;
@@ -263,13 +271,25 @@ public class Order {
     }
 
     public void startCancellation(Instant now) {
-        requireStatus(OrderStatus.OPEN);
+        if (status != OrderStatus.OPEN && status != OrderStatus.PARTIALLY_FILLED && status != OrderStatus.STOP_PENDING) {
+            throw new TradingValidationException("order status " + status + " cannot be cancelled");
+        }
         this.status = OrderStatus.CANCEL_REQUESTED;
         touch(now);
     }
 
+    /**
+     * Applies the matching engine's cancel confirmation. Besides confirming a user's cancel
+     * request, the engine cancels on its own the unfilled remainder of IOC, FOK and MARKET
+     * orders and of takers stopped by self-trade prevention, so open orders are accepted too.
+     */
     public void cancel(long matchingOffset, Instant now) {
-        requireStatus(OrderStatus.CANCEL_REQUESTED);
+        if (status != OrderStatus.CANCEL_REQUESTED
+            && status != OrderStatus.OPEN
+            && status != OrderStatus.PARTIALLY_FILLED
+            && status != OrderStatus.STOP_PENDING) {
+            throw new TradingValidationException("order status " + status + " cannot be cancelled");
+        }
         requireNextMatchingOffset(matchingOffset);
         this.status = OrderStatus.CANCELLED;
         this.lastMatchingOffset = matchingOffset;
@@ -277,7 +297,8 @@ public class Order {
     }
 
     public void expire(long matchingOffset, Instant now) {
-        if (status != OrderStatus.OPEN && status != OrderStatus.PARTIALLY_FILLED) {
+        if (status != OrderStatus.OPEN && status != OrderStatus.PARTIALLY_FILLED
+            && status != OrderStatus.STOP_PENDING && status != OrderStatus.CANCEL_REQUESTED) {
             throw new TradingValidationException("only open orders may expire");
         }
         requireNextMatchingOffset(matchingOffset);

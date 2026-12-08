@@ -203,7 +203,8 @@ class SettlementCoordinator implements TradingSettlementPort {
         if (buyer.limitPrice() == null || command.price().compareTo(buyer.limitPrice()) > 0) {
             throw new TradingValidationException("execution price exceeds buyer limit price");
         }
-        if (seller.limitPrice() == null || command.price().compareTo(seller.limitPrice()) < 0) {
+        // A MARKET SELL may have no floor price; it accepts any bid.
+        if (seller.limitPrice() != null && command.price().compareTo(seller.limitPrice()) < 0) {
             throw new TradingValidationException("execution price is below seller limit price");
         }
     }

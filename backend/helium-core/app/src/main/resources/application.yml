@@ -156,6 +156,22 @@ helium:
       order-book-limit: ${HELIUM_MARKET_DATA_ORDER_BOOK_LIMIT:100}
       trade-limit: ${HELIUM_MARKET_DATA_TRADE_LIMIT:80}
       candle-limit: ${HELIUM_MARKET_DATA_CANDLE_LIMIT:240}
+  trading:
+    circuit-breaker:
+      enabled: ${HELIUM_CIRCUIT_BREAKER_ENABLED:true}
+      # Relative move from the reference price that halts a market (0.10 = 10%).
+      halt-threshold: ${HELIUM_CIRCUIT_BREAKER_HALT_THRESHOLD:0.10}
+    risk-limits:
+      # Max orders a user may have open (incl. stop-pending) in one market. 0 disables.
+      max-open-orders-per-market: ${HELIUM_RISK_MAX_OPEN_ORDERS_PER_MARKET:200}
+      # Max order notional in the quote asset, for every market without an override. 0 disables.
+      max-order-notional: ${HELIUM_RISK_MAX_ORDER_NOTIONAL:1000000}
+      # Per-market overrides, e.g. "BTC-USDT=250000,ETH-USDT=100000".
+      market-max-order-notional: ${HELIUM_RISK_MARKET_MAX_ORDER_NOTIONAL:}
+  matching:
+    circuit-breaker:
+      halt-duration-minutes: ${HELIUM_CIRCUIT_BREAKER_HALT_MINUTES:5}
+      auction-duration-minutes: ${HELIUM_CIRCUIT_BREAKER_AUCTION_MINUTES:5}
   compliance:
     sanctions:
       base-url: ${HELIUM_SANCTIONS_BASE_URL:}
