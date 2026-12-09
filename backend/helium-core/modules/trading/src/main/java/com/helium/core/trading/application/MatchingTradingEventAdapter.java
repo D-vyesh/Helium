@@ -10,6 +10,8 @@ import com.helium.core.trading.infrastructure.MarketRepository;
 import com.helium.core.trading.infrastructure.OrderRepository;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 class MatchingTradingEventAdapter implements MatchingEventPort {
+    private static final Logger log = LoggerFactory.getLogger(MatchingTradingEventAdapter.class);
     private final TrustedMatchingActorIssuer matchingActorIssuer;
     private final String matchingPermission;
     private final OrderStatusService orderStatusService;
@@ -26,6 +29,7 @@ class MatchingTradingEventAdapter implements MatchingEventPort {
     private final OrderRepository orderRepository;
     private final MarketRepository marketRepository;
     private final RiskSurveillanceEngine riskSurveillanceEngine;
+    private final MarketCircuitBreaker marketCircuitBreaker;
 
     MatchingTradingEventAdapter(
         TrustedMatchingActorIssuer matchingActorIssuer,
@@ -36,7 +40,8 @@ class MatchingTradingEventAdapter implements MatchingEventPort {
         MatchingExecutionLookupPort matchingExecutionLookupPort,
         OrderRepository orderRepository,
         MarketRepository marketRepository,
-        RiskSurveillanceEngine riskSurveillanceEngine
+        RiskSurveillanceEngine riskSurveillanceEngine,
+        MarketCircuitBreaker marketCircuitBreaker
     ) {
         this.matchingActorIssuer = matchingActorIssuer;
         this.matchingPermission = matchingPermission;
@@ -47,6 +52,7 @@ class MatchingTradingEventAdapter implements MatchingEventPort {
         this.orderRepository = orderRepository;
         this.marketRepository = marketRepository;
         this.riskSurveillanceEngine = riskSurveillanceEngine;
+        this.marketCircuitBreaker = marketCircuitBreaker;
     }
 
     @Override
@@ -57,10 +63,18 @@ class MatchingTradingEventAdapter implements MatchingEventPort {
     @Override
     public void orderCancelled(OrderCancelledEvent event) {
         withMatchingActor(() -> orderStatusService.markCancelled(event.orderId(), event.orderOffset()));
-        
-        orderRepository.findById(event.orderId()).ifPresent(order -> {
-            riskSurveillanceEngine.analyzeCancellationForSpoofing(order.id(), order.userId(), order.marketSymbol());
-        });
+
+        if (event.engineInitiated()) {
+            // IOC/FOK/MARKET remainders and self-trade prevention are not user cancellations.
+            riskSurveillanceEngine.forgetOrder(event.orderId());
+            return;
+        }
+        try {
+            orderRepository.findById(event.orderId()).ifPresent(order ->
+                riskSurveillanceEngine.analyzeCancellationForSpoofing(order.id(), order.userId(), order.marketSymbol()));
+        } catch (RuntimeException exception) {
+            log.error("Spoofing analysis failed for order {}", event.orderId(), exception);
+        }
     }
 
     @Override
@@ -103,6 +117,14 @@ class MatchingTradingEventAdapter implements MatchingEventPort {
             buyerFee,
             sellerFee
         )));
+
+        // Feed the settled trade price to the volatility circuit breaker. It runs in its own
+        // transaction and must never undo or fail an execution that has already settled.
+        try {
+            marketCircuitBreaker.recordPrice(event.marketSymbol(), event.price());
+        } catch (RuntimeException exception) {
+            log.error("Circuit breaker failed to record price for market {}", event.marketSymbol(), exception);
+        }
     }
 
     private void verifyPersistedExecution(ExecutionCreatedEvent event) {

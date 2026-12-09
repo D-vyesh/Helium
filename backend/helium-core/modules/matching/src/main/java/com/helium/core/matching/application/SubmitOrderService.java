@@ -5,6 +5,7 @@ import com.helium.core.matching.domain.Execution;
 import com.helium.core.matching.domain.MarketMatchingState;
 import com.helium.core.matching.domain.MarketMatchingStatus;
 import com.helium.core.matching.domain.MatchingOrderSide;
+import com.helium.core.matching.domain.MatchingOrderStatus;
 import com.helium.core.matching.domain.MatchingOrderType;
 import com.helium.core.matching.domain.MatchingText;
 import com.helium.core.matching.domain.MatchingValidationException;
@@ -23,16 +24,32 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Supported order types:
  * <ul>
- *   <li><b>LIMIT</b>  — rest at limit price; fill any crossing resting orders; remainder rests on book (GTC/IOC/FOK/DAY).</li>
- *   <li><b>MARKET</b> — sweep the opposite side at best available prices; any unfilled remainder is
- *       immediately cancelled (market orders are always treated as IOC).</li>
+ *   <li><b>LIMIT</b>  — fill any crossing resting orders at the maker price. The remainder rests on
+ *       the book for GTC/DAY, is cancelled for IOC, and FOK orders are rejected up front unless the
+ *       whole quantity can fill.</li>
+ *   <li><b>MARKET</b> — sweep the opposite side at best available prices, never past the protection
+ *       price (for a BUY this is the price its funds were reserved at). Any unfilled remainder is
+ *       cancelled immediately (market orders are always IOC).</li>
  *   <li><b>POST_ONLY</b> — like LIMIT but rejected if it would immediately match (maker-only guarantee).</li>
  *   <li><b>STOP_LIMIT</b> — saved as STOP_PENDING; released into the active book after a trade at or
- *       beyond the stop price. After release, treated as a normal LIMIT order.</li>
+ *       beyond the stop price. After release, treated as a normal LIMIT order with its own time in force.</li>
  * </ul>
+ *
+ * <p><b>Self-trade prevention:</b> when the next resting order the taker would hit belongs to the
+ * same user, the engine stops matching and cancels the taker's remainder (expire-taker). The
+ * resting order is left untouched. Already-executed fills of the taker stand.
+ *
+ * <p>Stop orders triggered by a taker's trades are released only after the taker has finished, so
+ * an IOC/FOK taker is never interleaved with the stops it triggers.
  */
 @Service
 public class SubmitOrderService {
+    static final String GTC = "GTC";
+    static final String IOC = "IOC";
+    static final String FOK = "FOK";
+    /** Lowest representable price; a MARKET SELL without a floor accepts any bid. */
+    static final BigDecimal MARKET_SELL_FLOOR = new BigDecimal("0.000000000000000001");
+
     private final BookOrderRepository orderRepository;
     private final ExecutionRepository executionRepository;
     private final MarketMatchingStateRepository stateRepository;
@@ -64,14 +81,15 @@ public class SubmitOrderService {
         String marketSymbol = MatchingText.market(command.marketSymbol());
         MatchingOrderSide side = MatchingOrderSide.valueOf(command.side());
         MatchingOrderType orderType = MatchingOrderType.valueOf(command.orderType());
+        String timeInForce = normalizeTimeInForce(orderType, command.timeInForce());
 
-        validateTypeAndPrice(orderType, command);
+        validateTypeAndPrice(orderType, side, timeInForce, command);
 
         lockService.lockMarket(marketSymbol);
 
         MarketMatchingState state = stateRepository.findById(marketSymbol)
             .orElseGet(() -> MarketMatchingState.start(marketSymbol, clock.instant()));
-            
+
         if (state.status() == MarketMatchingStatus.HALTED) {
             throw new MatchingValidationException("market matching is halted");
         }
@@ -100,10 +118,10 @@ public class SubmitOrderService {
         }
 
         switch (orderType) {
-            case LIMIT     -> submitLimit(command, marketSymbol, side, requestHash);
+            case LIMIT     -> submitLimit(command, marketSymbol, side, timeInForce, requestHash);
             case MARKET    -> submitMarket(command, marketSymbol, side, requestHash);
-            case POST_ONLY -> submitPostOnly(command, marketSymbol, side, requestHash);
-            case STOP_LIMIT -> submitStop(command, marketSymbol, side, requestHash);
+            case POST_ONLY -> submitPostOnly(command, marketSymbol, side, timeInForce, requestHash);
+            case STOP_LIMIT -> submitStop(command, marketSymbol, side, timeInForce, requestHash);
         }
     }
 
@@ -113,28 +131,26 @@ public class SubmitOrderService {
         MatchingCommandPort.SubmitOrderCommand command,
         String marketSymbol,
         MatchingOrderSide side,
+        String timeInForce,
         String requestHash
     ) {
-        long acceptedSequence = sequenceService.next(marketSymbol);
-        BookOrder taker = BookOrder.accept(
-            command.orderId(), requestHash, marketSymbol, side,
-            MatchingOrderType.LIMIT, command.quantity(), command.limitPrice(),
-            acceptedSequence, clock.instant()
-        );
-        orderRepository.save(taker);
-        recordState(marketSymbol, acceptedSequence);
-        eventPublisher.orderAccepted(new MatchingEventPort.OrderAcceptedEvent(
-            taker.orderId(), marketSymbol, acceptedSequence, taker.lastOrderOffset()));
-        match(taker, false);
+        BookOrder taker = acceptActive(command, marketSymbol, side, MatchingOrderType.LIMIT,
+            command.limitPrice(), timeInForce, requestHash);
+        if (FOK.equals(timeInForce) && !canFillCompletely(taker)) {
+            reject(taker, "fill-or-kill order cannot be filled in full");
+            return;
+        }
+        executeTaker(taker);
     }
 
     // ---- MARKET --------------------------------------------------------------
 
     /**
-     * MARKET orders use a sentinel limit price so that {@code crosses()} always returns true:
+     * MARKET orders sweep the book up to their protection price:
      * <ul>
-     *   <li>BUY  market → sentinel {@code Long.MAX_VALUE}-equivalent price ensures any ask is crossed.</li>
-     *   <li>SELL market → sentinel {@code 0.000...01} price ensures any bid is crossed.</li>
+     *   <li>BUY  — the limit price supplied by trading, which is the price its quote funds were
+     *       reserved at. Fills can therefore never consume more than the reservation.</li>
+     *   <li>SELL — an optional floor price; without one any bid is acceptable.</li>
      * </ul>
      * Any unfilled remainder is cancelled immediately (IOC).
      */
@@ -144,31 +160,10 @@ public class SubmitOrderService {
         MatchingOrderSide side,
         String requestHash
     ) {
-        BigDecimal sentinelPrice = side == MatchingOrderSide.BUY
-            ? new BigDecimal("999999999999999999")
-            : new BigDecimal("0.000000000000000001");
-
-        long acceptedSequence = sequenceService.next(marketSymbol);
-        BookOrder taker = BookOrder.accept(
-            command.orderId(), requestHash, marketSymbol, side,
-            MatchingOrderType.MARKET, command.quantity(), sentinelPrice,
-            acceptedSequence, clock.instant()
-        );
-        orderRepository.save(taker);
-        recordState(marketSymbol, acceptedSequence);
-        eventPublisher.orderAccepted(new MatchingEventPort.OrderAcceptedEvent(
-            taker.orderId(), marketSymbol, acceptedSequence, taker.lastOrderOffset()));
-
-        // Match, then cancel any unfilled remainder (IOC)
-        match(taker, false);
-        if (taker.matchable()) {
-            long cancelSequence = sequenceService.next(marketSymbol);
-            long cancelOffset = taker.cancel(clock.instant());
-            orderRepository.save(taker);
-            recordState(marketSymbol, cancelSequence);
-            eventPublisher.orderCancelled(new MatchingEventPort.OrderCancelledEvent(
-                taker.orderId(), marketSymbol, cancelSequence, cancelOffset));
-        }
+        BigDecimal protectionPrice = effectiveLimitPrice(MatchingOrderType.MARKET, side, command.limitPrice());
+        BookOrder taker = acceptActive(command, marketSymbol, side, MatchingOrderType.MARKET,
+            protectionPrice, IOC, requestHash);
+        executeTaker(taker);
     }
 
     // ---- POST_ONLY -----------------------------------------------------------
@@ -182,18 +177,18 @@ public class SubmitOrderService {
         MatchingCommandPort.SubmitOrderCommand command,
         String marketSymbol,
         MatchingOrderSide side,
+        String timeInForce,
         String requestHash
     ) {
         long acceptedSequence = sequenceService.next(marketSymbol);
         BookOrder taker = BookOrder.accept(
             command.orderId(), requestHash, marketSymbol, side,
             MatchingOrderType.POST_ONLY, command.quantity(), command.limitPrice(),
-            acceptedSequence, clock.instant()
+            timeInForce, command.ownerId(), acceptedSequence, clock.instant()
         );
 
         // Check whether this order would immediately cross any resting order
-        MatchingOrderSide oppositeSide = side == MatchingOrderSide.BUY ? MatchingOrderSide.SELL : MatchingOrderSide.BUY;
-        List<BookOrder> oppositeOrders = orderRepository.findMatchableForUpdate(marketSymbol, oppositeSide);
+        List<BookOrder> oppositeOrders = orderRepository.findMatchableForUpdate(marketSymbol, opposite(side));
         boolean wouldCross = oppositeOrders.stream().anyMatch(taker::crosses);
 
         orderRepository.save(taker);
@@ -202,13 +197,7 @@ public class SubmitOrderService {
             taker.orderId(), marketSymbol, acceptedSequence, taker.lastOrderOffset()));
 
         if (wouldCross) {
-            long rejectSequence = sequenceService.next(marketSymbol);
-            long rejectOffset = taker.reject(clock.instant());
-            orderRepository.save(taker);
-            recordState(marketSymbol, rejectSequence);
-            eventPublisher.orderRejected(new MatchingEventPort.OrderRejectedEvent(
-                taker.orderId(), marketSymbol, "post-only order would cross resting order",
-                rejectSequence, rejectOffset));
+            reject(taker, "post-only order would cross resting order");
         }
         // If it doesn't cross it rests on the book — no further action needed
     }
@@ -223,18 +212,106 @@ public class SubmitOrderService {
         MatchingCommandPort.SubmitOrderCommand command,
         String marketSymbol,
         MatchingOrderSide side,
+        String timeInForce,
         String requestHash
     ) {
         long acceptedSequence = sequenceService.next(marketSymbol);
         BookOrder stopOrder = BookOrder.acceptStop(
             command.orderId(), requestHash, marketSymbol, side,
             command.quantity(), command.limitPrice(), command.stopPrice(),
-            command.timeInForce(), acceptedSequence, clock.instant()
+            timeInForce, command.ownerId(), acceptedSequence, clock.instant()
         );
         orderRepository.save(stopOrder);
         recordState(marketSymbol, acceptedSequence);
         eventPublisher.orderAccepted(new MatchingEventPort.OrderAcceptedEvent(
             stopOrder.orderId(), marketSymbol, acceptedSequence, stopOrder.lastOrderOffset()));
+    }
+
+    // ---- Taker lifecycle -----------------------------------------------------
+
+    private BookOrder acceptActive(
+        MatchingCommandPort.SubmitOrderCommand command,
+        String marketSymbol,
+        MatchingOrderSide side,
+        MatchingOrderType orderType,
+        BigDecimal limitPrice,
+        String timeInForce,
+        String requestHash
+    ) {
+        long acceptedSequence = sequenceService.next(marketSymbol);
+        BookOrder taker = BookOrder.accept(
+            command.orderId(), requestHash, marketSymbol, side,
+            orderType, command.quantity(), limitPrice,
+            timeInForce, command.ownerId(), acceptedSequence, clock.instant()
+        );
+        orderRepository.save(taker);
+        recordState(marketSymbol, acceptedSequence);
+        eventPublisher.orderAccepted(new MatchingEventPort.OrderAcceptedEvent(
+            taker.orderId(), marketSymbol, acceptedSequence, taker.lastOrderOffset()));
+        return taker;
+    }
+
+    /**
+     * Matches an accepted taker, applies its time in force (or self-trade prevention) to whatever
+     * remains, then releases any stop orders its trades triggered.
+     */
+    private void executeTaker(BookOrder taker) {
+        MatchResult result = match(taker);
+        boolean cancelRemainder = result.selfTradePrevented()
+            || taker.orderType() == MatchingOrderType.MARKET
+            || IOC.equals(taker.timeInForce())
+            || FOK.equals(taker.timeInForce());
+        if (cancelRemainder && taker.matchable()) {
+            cancel(taker);
+        }
+        if (result.traded()) {
+            triggerStops(taker.marketSymbol(), result.highestPrice());
+            if (result.lowestPrice().compareTo(result.highestPrice()) != 0) {
+                triggerStops(taker.marketSymbol(), result.lowestPrice());
+            }
+        }
+    }
+
+    /**
+     * True when crossing resting orders from other users can absorb the taker's whole remaining
+     * quantity. Liquidity behind one of the taker's own orders does not count, because self-trade
+     * prevention stops the sweep there.
+     */
+    private boolean canFillCompletely(BookOrder taker) {
+        if (currentStatus(taker.marketSymbol()) == MarketMatchingStatus.AUCTION) {
+            return false;
+        }
+        List<BookOrder> oppositeOrders = orderRepository.findMatchableForUpdate(taker.marketSymbol(), opposite(taker.side()));
+        OrderBook orderBook = bookFor(taker, oppositeOrders);
+        BigDecimal available = BigDecimal.ZERO;
+        for (BookOrder maker : orderBook.candidatesFor(taker)) {
+            if (!taker.crosses(maker) || taker.sameOwnerAs(maker)) {
+                break;
+            }
+            available = available.add(maker.remainingQuantity());
+            if (available.compareTo(taker.remainingQuantity()) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void cancel(BookOrder order) {
+        long cancelSequence = sequenceService.next(order.marketSymbol());
+        long cancelOffset = order.cancel(clock.instant());
+        orderRepository.save(order);
+        recordState(order.marketSymbol(), cancelSequence);
+        eventPublisher.orderCancelled(new MatchingEventPort.OrderCancelledEvent(
+            order.orderId(), order.marketSymbol(), cancelSequence, cancelOffset, true));
+    }
+
+    private void reject(BookOrder order, String reason) {
+        long rejectSequence = sequenceService.next(order.marketSymbol());
+        long rejectOffset = order.reject(clock.instant());
+        orderRepository.save(order);
+        recordState(order.marketSymbol(), rejectSequence);
+        eventPublisher.orderRejected(new MatchingEventPort.OrderRejectedEvent(
+            order.orderId(), order.marketSymbol(), reason, rejectSequence, rejectOffset));
     }
 
     // ---- Core matching loop --------------------------------------------------
@@ -247,29 +324,31 @@ public class SubmitOrderService {
      * The maker always sets the execution price. See {@link OrderBook} class Javadoc
      * for the full rationale and future extensibility notes regarding pro-rata.
      *
-     * @param taker      the incoming order (already persisted and accepted)
-     * @param resting    whether the taker is a previously-resting stop that was just released
-     *                   (the opposite side is the taker's opposite side in either case)
+     * @param taker the incoming order (already persisted and accepted)
+     * @return the price range traded and whether self-trade prevention stopped the sweep
      */
-    private void match(BookOrder taker, boolean resting) {
-        MarketMatchingState state = stateRepository.findById(taker.marketSymbol())
-            .orElseGet(() -> MarketMatchingState.start(taker.marketSymbol(), clock.instant()));
-        if (state.status() == MarketMatchingStatus.AUCTION) {
-            return;
+    private MatchResult match(BookOrder taker) {
+        if (currentStatus(taker.marketSymbol()) == MarketMatchingStatus.AUCTION) {
+            return MatchResult.NONE;
         }
 
-        MatchingOrderSide oppositeSide = taker.side() == MatchingOrderSide.BUY
-            ? MatchingOrderSide.SELL : MatchingOrderSide.BUY;
-        List<BookOrder> oppositeOrders = orderRepository.findMatchableForUpdate(taker.marketSymbol(), oppositeSide);
-        OrderBook orderBook = new OrderBook(
-            taker.marketSymbol(),
-            taker.side() == MatchingOrderSide.BUY ? List.of(taker) : oppositeOrders,
-            taker.side() == MatchingOrderSide.SELL ? List.of(taker) : oppositeOrders
-        );
+        List<BookOrder> oppositeOrders = orderRepository.findMatchableForUpdate(taker.marketSymbol(), opposite(taker.side()));
+        OrderBook orderBook = bookFor(taker, oppositeOrders);
 
+        BigDecimal highest = null;
+        BigDecimal lowest = null;
         for (BookOrder maker : orderBook.candidatesFor(taker)) {
-            if (!taker.matchable() || !taker.crosses(maker)) {
+            if (!taker.matchable()) {
                 break;
+            }
+            if (!maker.matchable()) {
+                continue;
+            }
+            if (!taker.crosses(maker)) {
+                break;
+            }
+            if (taker.sameOwnerAs(maker)) {
+                return new MatchResult(highest, lowest, true);
             }
             BigDecimal fillQuantity = taker.remainingQuantity().min(maker.remainingQuantity()).stripTrailingZeros();
             BigDecimal executionPrice = maker.limitPrice(); // price-time priority: maker sets the price
@@ -303,66 +382,99 @@ public class SubmitOrderService {
                 execution.buyerOrderOffset(), execution.sellerOrderOffset()
             ));
 
-            // After each fill, check if any stop orders are triggered by this trade price
-            triggerStops(taker.marketSymbol(), executionPrice);
+            highest = highest == null || executionPrice.compareTo(highest) > 0 ? executionPrice : highest;
+            lowest = lowest == null || executionPrice.compareTo(lowest) < 0 ? executionPrice : lowest;
         }
+        return new MatchResult(highest, lowest, false);
     }
 
     /**
      * Finds all STOP_LIMIT orders triggered by {@code lastTradePrice}, releases them into the
-     * active book, and immediately runs the matching loop for each one.
+     * active book, and immediately runs each one as a taker.
      *
-     * <p>Called after every fill. Stop orders released here may themselves trigger further fills
-     * (cascading stops), but the recursion is bounded by the size of the STOP_PENDING set.
+     * <p>Each release is announced with an accepted event carrying the release offset, which moves
+     * the trading order from STOP_PENDING to OPEN. Released stops may themselves trigger further
+     * stops (cascading), bounded by the size of the STOP_PENDING set.
      */
     private void triggerStops(String marketSymbol, BigDecimal lastTradePrice) {
         List<BookOrder> triggered = orderRepository.findTriggeredStops(marketSymbol, lastTradePrice);
         for (BookOrder stop : triggered) {
+            if (stop.status() != MatchingOrderStatus.STOP_PENDING) {
+                continue; // already released by an earlier cascade
+            }
             long releaseSequence = sequenceService.next(marketSymbol);
-            stop.release(clock.instant());
+            long releaseOffset = stop.release(clock.instant());
             orderRepository.save(stop);
             recordState(marketSymbol, releaseSequence);
-            // The stop is now ACTIVE — run the LIMIT matching loop for it
-            match(stop, true);
-            // If still matchable it rests on the book as a normal LIMIT order
+            eventPublisher.orderAccepted(new MatchingEventPort.OrderAcceptedEvent(
+                stop.orderId(), marketSymbol, releaseSequence, releaseOffset));
+            if (FOK.equals(stop.timeInForce()) && !canFillCompletely(stop)) {
+                reject(stop, "fill-or-kill order cannot be filled in full");
+                continue;
+            }
+            executeTaker(stop);
+        }
+    }
+
+    private record MatchResult(BigDecimal highestPrice, BigDecimal lowestPrice, boolean selfTradePrevented) {
+        static final MatchResult NONE = new MatchResult(null, null, false);
+
+        boolean traded() {
+            return highestPrice != null;
         }
     }
 
     // ---- Helpers -------------------------------------------------------------
 
+    /**
+     * Single-price auction uncross used when a halted market reopens: every crossing bid and ask
+     * trades at the equilibrium price that maximises executable volume. Orders from the same user
+     * are never matched against each other.
+     */
     @Transactional
     public void uncross(String marketSymbol) {
-        List<BookOrder> bids = orderRepository.findMatchableForUpdate(marketSymbol, MatchingOrderSide.BUY);
-        List<BookOrder> asks = orderRepository.findMatchableForUpdate(marketSymbol, MatchingOrderSide.SELL);
+        String market = MatchingText.market(marketSymbol);
+        lockService.lockMarket(market);
+        List<BookOrder> bids = orderRepository.findMatchableForUpdate(market, MatchingOrderSide.BUY).stream()
+            .filter(BookOrder::matchable)
+            .sorted(java.util.Comparator.comparing(BookOrder::limitPrice).reversed()
+                .thenComparingLong(BookOrder::receivedSequence))
+            .toList();
+        List<BookOrder> asks = orderRepository.findMatchableForUpdate(market, MatchingOrderSide.SELL).stream()
+            .filter(BookOrder::matchable)
+            .sorted(java.util.Comparator.comparing(BookOrder::limitPrice)
+                .thenComparingLong(BookOrder::receivedSequence))
+            .toList();
 
-        OrderBook orderBook = new OrderBook(marketSymbol, bids, asks);
         BigDecimal equilibriumPrice = calculateEquilibriumPrice(bids, asks);
-        
         if (equilibriumPrice == null) {
             return; // No overlapping orders
         }
 
-        // Using a dummy order to fetch sorted bids from the order book
-        List<BookOrder> sortedBids = orderBook.candidatesFor(BookOrder.accept(java.util.UUID.randomUUID(), "", marketSymbol, MatchingOrderSide.SELL, MatchingOrderType.LIMIT, BigDecimal.ONE, BigDecimal.ZERO, 0, clock.instant()));
-
-        for (BookOrder bid : sortedBids) {
-            if (!bid.matchable() || bid.limitPrice().compareTo(equilibriumPrice) < 0) continue;
-            
-            for (BookOrder ask : orderBook.candidatesFor(bid)) {
-                if (!ask.matchable() || ask.limitPrice().compareTo(equilibriumPrice) > 0) continue;
-                if (!bid.matchable()) break;
+        for (BookOrder bid : bids) {
+            if (bid.limitPrice().compareTo(equilibriumPrice) < 0) {
+                break;
+            }
+            for (BookOrder ask : asks) {
+                if (!bid.matchable()) {
+                    break;
+                }
+                if (ask.limitPrice().compareTo(equilibriumPrice) > 0) {
+                    break;
+                }
+                if (!ask.matchable() || bid.sameOwnerAs(ask)) {
+                    continue;
+                }
 
                 BigDecimal fillQuantity = bid.remainingQuantity().min(ask.remainingQuantity()).stripTrailingZeros();
-                if (fillQuantity.compareTo(BigDecimal.ZERO) <= 0) continue;
-
-                long executionSequence = sequenceService.next(marketSymbol);
+                long executionSequence = sequenceService.next(market);
                 long bidOffset = bid.fill(fillQuantity, clock.instant());
                 long askOffset = ask.fill(fillQuantity, clock.instant());
 
                 Execution execution = Execution.create(
-                    marketSymbol,
+                    market,
                     bid.orderId(), ask.orderId(),
-                    bid.orderId(), ask.orderId(), // both considered makers in an auction
+                    bid.orderId(), ask.orderId(), // auction fills: the earlier bid is recorded as maker
                     fillQuantity, equilibriumPrice,
                     executionSequence, bidOffset, askOffset,
                     clock.instant()
@@ -371,11 +483,10 @@ public class SubmitOrderService {
                 orderRepository.save(bid);
                 orderRepository.save(ask);
                 executionRepository.save(execution);
-
-                recordState(marketSymbol, executionSequence);
+                recordState(market, executionSequence);
 
                 eventPublisher.executionCreated(new MatchingEventPort.ExecutionCreatedEvent(
-                    execution.executionId(), execution.matchId(), marketSymbol,
+                    execution.executionId(), execution.matchId(), market,
                     execution.buyerOrderId(), execution.sellerOrderId(),
                     execution.makerOrderId(), execution.takerOrderId(),
                     execution.quantity(), execution.price(),
@@ -432,15 +543,62 @@ public class SubmitOrderService {
         stateRepository.save(state);
     }
 
-    private static void validateTypeAndPrice(MatchingOrderType orderType, MatchingCommandPort.SubmitOrderCommand command) {
+    private MarketMatchingStatus currentStatus(String marketSymbol) {
+        return stateRepository.findById(marketSymbol)
+            .map(MarketMatchingState::status)
+            .orElse(MarketMatchingStatus.ACTIVE);
+    }
+
+    private static OrderBook bookFor(BookOrder taker, List<BookOrder> oppositeOrders) {
+        return new OrderBook(
+            taker.marketSymbol(),
+            taker.side() == MatchingOrderSide.BUY ? List.of(taker) : oppositeOrders,
+            taker.side() == MatchingOrderSide.SELL ? List.of(taker) : oppositeOrders
+        );
+    }
+
+    private static MatchingOrderSide opposite(MatchingOrderSide side) {
+        return side == MatchingOrderSide.BUY ? MatchingOrderSide.SELL : MatchingOrderSide.BUY;
+    }
+
+    private static String normalizeTimeInForce(MatchingOrderType orderType, String timeInForce) {
+        if (orderType == MatchingOrderType.MARKET) {
+            return IOC;
+        }
+        if (timeInForce == null || timeInForce.isBlank()) {
+            return GTC;
+        }
+        String normalized = timeInForce.trim().toUpperCase(java.util.Locale.ROOT);
+        return switch (normalized) {
+            case "GTC", "IOC", "FOK", "DAY" -> normalized;
+            default -> throw new MatchingValidationException("unsupported time in force: " + timeInForce);
+        };
+    }
+
+    private static void validateTypeAndPrice(
+        MatchingOrderType orderType,
+        MatchingOrderSide side,
+        String timeInForce,
+        MatchingCommandPort.SubmitOrderCommand command
+    ) {
         switch (orderType) {
-            case LIMIT, POST_ONLY -> {
+            case LIMIT -> {
                 if (command.limitPrice() == null) {
-                    throw new MatchingValidationException(orderType.name().toLowerCase() + " order requires a limit price");
+                    throw new MatchingValidationException("limit order requires a limit price");
+                }
+            }
+            case POST_ONLY -> {
+                if (command.limitPrice() == null) {
+                    throw new MatchingValidationException("post_only order requires a limit price");
+                }
+                if (IOC.equals(timeInForce) || FOK.equals(timeInForce)) {
+                    throw new MatchingValidationException("post-only orders cannot use IOC or FOK time-in-force");
                 }
             }
             case MARKET -> {
-                // no price required — the engine uses a sentinel price internally
+                if (side == MatchingOrderSide.BUY && command.limitPrice() == null) {
+                    throw new MatchingValidationException("market buy order requires a protection price");
+                }
             }
             case STOP_LIMIT -> {
                 if (command.limitPrice() == null) {
@@ -454,14 +612,13 @@ public class SubmitOrderService {
     }
 
     /**
-     * Returns the canonical limit price for hashing purposes.
-     * MARKET orders store a known sentinel rather than null so the hash is stable.
+     * Returns the price the engine stores (and hashes) for the order. MARKET BUY orders use the
+     * protection price supplied by trading; MARKET SELL orders without a floor use the lowest
+     * representable price so they accept any bid.
      */
     private static BigDecimal effectiveLimitPrice(MatchingOrderType orderType, MatchingOrderSide side, BigDecimal limitPrice) {
-        if (orderType == MatchingOrderType.MARKET) {
-            return side == MatchingOrderSide.BUY
-                ? new BigDecimal("999999999999999999")
-                : new BigDecimal("0.000000000000000001");
+        if (orderType == MatchingOrderType.MARKET && limitPrice == null && side == MatchingOrderSide.SELL) {
+            return MARKET_SELL_FLOOR;
         }
         return limitPrice;
     }

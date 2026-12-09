@@ -48,7 +48,9 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 @Service
 public class LiveMarketDataService {
     private static final Logger log = LoggerFactory.getLogger(LiveMarketDataService.class);
-    private static final String INTERVAL = "1m";
+    private static final String INTERVAL = CandleIntervals.STREAM_INTERVAL;
+    /** Binance's maximum klines per request, and the largest {@code limit} the API accepts. */
+    public static final int MAX_CANDLE_LIMIT = 1000;
     private static final BigDecimal ZERO = BigDecimal.ZERO;
 
     private final LiveMarketDataProperties properties;
@@ -63,6 +65,7 @@ public class LiveMarketDataService {
     private final Timer restRefreshTimer;
     private final Timer streamMessageTimer;
     private final ConcurrentMap<String, BookState> books = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, java.util.concurrent.locks.ReentrantLock> candleFetchLocks = new ConcurrentHashMap<>();
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final AtomicInteger reconnectAttempts = new AtomicInteger(0);
@@ -146,7 +149,93 @@ public class LiveMarketDataService {
     }
 
     public List<CandleResponse> candles(String symbol, String interval) {
-        return cache.candles(normalize(symbol), normalizeInterval(interval));
+        return candles(symbol, interval, null);
+    }
+
+    /**
+     * Candles for any supported interval ({@link CandleIntervals#supported()}).
+     *
+     * <p>1m candles come from the live WebSocket stream cache when it holds enough of them.
+     * Every other interval (and larger 1m windows) is fetched on demand from Binance
+     * {@code /api/v3/klines} and cached for {@code historicalCandleTtl}; concurrent misses for the
+     * same symbol and interval share one upstream request.
+     *
+     * @param limit number of most recent candles, 1..{@value #MAX_CANDLE_LIMIT}; null for the
+     *              configured default
+     * @throws IllegalArgumentException for an unsupported interval or out-of-range limit
+     * @return oldest-first candles; empty when no data is available
+     */
+    public List<CandleResponse> candles(String symbol, String interval, Integer limit) {
+        String market = normalize(symbol);
+        String canonical = CandleIntervals.canonical(interval).orElseThrow(() -> new IllegalArgumentException(
+            "unsupported candle interval '" + interval + "'; supported: " + String.join(", ", CandleIntervals.supported())));
+        int size = limit == null ? properties.candleLimit() : limit;
+        if (size < 1 || size > MAX_CANDLE_LIMIT) {
+            throw new IllegalArgumentException("limit must be between 1 and " + MAX_CANDLE_LIMIT);
+        }
+        if (INTERVAL.equals(canonical)) {
+            List<CandleResponse> streamed = cache.candles(market, canonical);
+            if (streamed.size() >= size || (!properties.enabled() && !streamed.isEmpty())) {
+                return tail(streamed, size);
+            }
+        }
+        List<CandleResponse> cached = cache.historicalCandles(market, canonical);
+        if (cached.size() >= size || !properties.enabled()) {
+            return tail(cached, size);
+        }
+        java.util.concurrent.locks.ReentrantLock lock = candleFetchLocks.computeIfAbsent(
+            market + ":" + canonical, ignored -> new java.util.concurrent.locks.ReentrantLock());
+        lock.lock();
+        try {
+            cached = cache.historicalCandles(market, canonical);
+            if (cached.size() >= size) {
+                return tail(cached, size);
+            }
+            List<CandleResponse> fetched = fetchCandles(market, canonical, size);
+            if (!fetched.isEmpty()) {
+                cache.putHistoricalCandles(market, canonical, fetched, properties.historicalCandleTtl());
+            }
+            return fetched.isEmpty() ? tail(cached, size) : fetched;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** One Binance klines request; returns an empty list when Binance is unreachable. */
+    List<CandleResponse> fetchCandles(String symbol, String canonicalInterval, int limit) {
+        try {
+            JsonNode root = restClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/api/v3/klines")
+                    .queryParam("symbol", symbol)
+                    .queryParam("interval", CandleIntervals.binance(canonicalInterval))
+                    .queryParam("limit", limit)
+                    .build())
+                .retrieve()
+                .body(JsonNode.class);
+            if (root == null || !root.isArray()) {
+                return List.of();
+            }
+            Instant now = Instant.now();
+            List<CandleResponse> candles = new ArrayList<>();
+            root.forEach(node -> {
+                CandleResponse candle = toCandle(symbol, node, canonicalInterval, true);
+                candles.add(candle.closeTime().isAfter(now) ? withClosed(candle, false) : candle);
+            });
+            return candles;
+        } catch (RuntimeException exception) {
+            log.warn("Unable to fetch {} {} candles from Binance", symbol, canonicalInterval, exception);
+            return List.of();
+        }
+    }
+
+    private static List<CandleResponse> tail(List<CandleResponse> candles, int size) {
+        return candles.size() <= size ? candles : List.copyOf(candles.subList(candles.size() - size, candles.size()));
+    }
+
+    private static CandleResponse withClosed(CandleResponse candle, boolean closed) {
+        return new CandleResponse(candle.market(), candle.interval(), candle.openTime(), candle.closeTime(),
+            candle.open(), candle.high(), candle.low(), candle.close(), candle.volume(), candle.quoteVolume(),
+            candle.tradeCount(), closed);
     }
 
     public StreamStatusResponse status() {
@@ -300,7 +389,7 @@ public class LiveMarketDataService {
             return;
         }
         List<CandleResponse> candles = new ArrayList<>();
-        root.forEach(node -> candles.add(toCandle(symbol, node, true)));
+        root.forEach(node -> candles.add(toCandle(symbol, node, INTERVAL, true)));
         cache.putCandles(symbol, INTERVAL, candles, properties.cacheTtl());
         broadcast(symbol, "CANDLES", "candles", candles);
     }
@@ -581,10 +670,10 @@ public class LiveMarketDataService {
         );
     }
 
-    private CandleResponse toCandle(String symbol, JsonNode node, boolean closed) {
+    private CandleResponse toCandle(String symbol, JsonNode node, String interval, boolean closed) {
         return new CandleResponse(
             symbol,
-            INTERVAL,
+            interval,
             instant(node.path(0).asLong(0)),
             instant(node.path(6).asLong(0)),
             decimal(node.path(1).asText()),
@@ -660,10 +749,6 @@ public class LiveMarketDataService {
 
     private String normalize(String symbol) {
         return symbol == null ? "" : symbol.trim().toUpperCase(Locale.ROOT).replace("-", "");
-    }
-
-    private String normalizeInterval(String interval) {
-        return interval == null || interval.isBlank() ? INTERVAL : interval.trim();
     }
 
     @PreDestroy

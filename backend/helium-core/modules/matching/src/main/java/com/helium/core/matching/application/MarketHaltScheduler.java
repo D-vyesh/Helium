@@ -53,7 +53,10 @@ public class MarketHaltScheduler {
         Instant now = clock.instant();
 
         for (MarketMatchingState state : abnormalStates) {
-            long minutesSinceUpdate = ChronoUnit.MINUTES.between(state.updatedAt(), now);
+            if (state.manualHalt()) {
+                continue; // administrator halts are only lifted by an administrator
+            }
+            long minutesSinceUpdate = ChronoUnit.MINUTES.between(state.statusChangedAt(), now);
 
             if (state.status() == MarketMatchingStatus.HALTED && minutesSinceUpdate >= haltDurationMinutes) {
                 log.info("Market {} has been HALTED for {} minutes (threshold: {}). Transitioning to AUCTION.",

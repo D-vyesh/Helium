@@ -37,6 +37,10 @@ public class MfaMethod {
     @Column(name = "disabled_at")
     private Instant disabledAt;
 
+    /** Highest TOTP time-step counter accepted so far; codes at or below it are replays. */
+    @Column(name = "last_used_counter")
+    private Long lastUsedCounter;
+
     protected MfaMethod() {
     }
 
@@ -63,6 +67,32 @@ public class MfaMethod {
         this.disabledAt = Objects.requireNonNull(now, "now");
     }
 
+    /** Puts a disabled method back into setup, so TOTP can be enabled again after it was turned off. */
+    public void restartSetup() {
+        if (this.status != MfaStatus.DISABLED) return;
+        this.status = MfaStatus.PENDING;
+        this.enabledAt = null;
+        this.disabledAt = null;
+    }
+
+    /**
+     * Records that the code for {@code counter} was used. Returns false, and changes nothing, when a
+     * code for this or a later time step was already accepted: that code must be refused as a replay.
+     */
+    public boolean acceptTotpCounter(long counter) {
+        if (lastUsedCounter != null && counter <= lastUsedCounter) {
+            return false;
+        }
+        lastUsedCounter = counter;
+        return true;
+    }
+
+    /** Forgets the last accepted counter; used when a new secret replaces the old one. */
+    public void resetTotpCounter() {
+        lastUsedCounter = null;
+    }
+
+    public Long lastUsedCounter() { return lastUsedCounter; }
     public UUID userId() { return userId; }
     public MfaType type() { return type; }
     public MfaStatus status() { return status; }

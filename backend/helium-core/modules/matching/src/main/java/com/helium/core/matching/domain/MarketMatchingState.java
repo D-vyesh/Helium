@@ -26,6 +26,12 @@ public class MarketMatchingState {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "status_changed_at")
+    private Instant statusChangedAt;
+
+    @Column(name = "manual_halt", nullable = false)
+    private boolean manualHalt;
+
     protected MarketMatchingState() {
     }
 
@@ -34,6 +40,8 @@ public class MarketMatchingState {
         this.status = MarketMatchingStatus.ACTIVE;
         this.lastSequence = 0;
         this.updatedAt = Objects.requireNonNull(now, "now");
+        this.statusChangedAt = now;
+        this.manualHalt = false;
     }
 
     public static MarketMatchingState start(String marketSymbol, Instant now) {
@@ -64,21 +72,43 @@ public class MarketMatchingState {
         return updatedAt;
     }
 
+    /** When the status last changed; falls back to updatedAt for rows written before V37. */
+    public Instant statusChangedAt() {
+        return statusChangedAt != null ? statusChangedAt : updatedAt;
+    }
+
+    /** True when an administrator halted the market; only an administrator may resume it. */
+    public boolean manualHalt() {
+        return manualHalt;
+    }
+
+    /** Automatic (circuit-breaker) halt. Does not override an administrator's halt. */
     public void halt(Instant now) {
         if (this.status == MarketMatchingStatus.HALTED) return;
-        this.status = MarketMatchingStatus.HALTED;
-        this.updatedAt = Objects.requireNonNull(now, "now");
+        changeStatus(MarketMatchingStatus.HALTED, now);
+    }
+
+    /** Administrator halt: stays halted until {@link #resume(Instant)} is called explicitly. */
+    public void haltManually(Instant now) {
+        this.manualHalt = true;
+        if (this.status == MarketMatchingStatus.HALTED) return;
+        changeStatus(MarketMatchingStatus.HALTED, now);
     }
 
     public void startAuction(Instant now) {
         if (this.status == MarketMatchingStatus.AUCTION) return;
-        this.status = MarketMatchingStatus.AUCTION;
-        this.updatedAt = Objects.requireNonNull(now, "now");
+        changeStatus(MarketMatchingStatus.AUCTION, now);
     }
 
     public void resume(Instant now) {
+        this.manualHalt = false;
         if (this.status == MarketMatchingStatus.ACTIVE) return;
-        this.status = MarketMatchingStatus.ACTIVE;
+        changeStatus(MarketMatchingStatus.ACTIVE, now);
+    }
+
+    private void changeStatus(MarketMatchingStatus next, Instant now) {
+        this.status = next;
         this.updatedAt = Objects.requireNonNull(now, "now");
+        this.statusChangedAt = now;
     }
 }

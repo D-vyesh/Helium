@@ -9,6 +9,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(name = "governance_approval_requests")
@@ -38,6 +40,8 @@ public class ApprovalRequest {
     @Column(name = "checker_id", length = 120)
     private String checkerId;
 
+    // The column is jsonb: bind the string as JSON, or Postgres refuses a varchar parameter.
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "payload", nullable = false, updatable = false)
     private String payloadJson; // JSON representation of the request data
 
@@ -66,6 +70,8 @@ public class ApprovalRequest {
     public Role checkerRole() { return checkerRole; }
     public String checkerId() { return checkerId; }
     public String payloadJson() { return payloadJson; }
+    public Instant createdAt() { return createdAt; }
+    public Instant resolvedAt() { return resolvedAt; }
 
     public void approve(String checkerId) {
         if (this.makerId.equals(checkerId)) {

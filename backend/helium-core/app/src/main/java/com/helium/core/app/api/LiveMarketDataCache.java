@@ -88,6 +88,15 @@ class LiveMarketDataCache {
         return get("candles:" + symbol + ":" + interval, CANDLES).orElse(List.of());
     }
 
+    /** Candles fetched on demand from Binance REST for a given interval (any interval, any limit). */
+    void putHistoricalCandles(String symbol, String interval, List<CandleResponse> candles, Duration ttl) {
+        put("candles-rest:" + symbol + ":" + interval, candles, ttl);
+    }
+
+    List<CandleResponse> historicalCandles(String symbol, String interval) {
+        return get("candles-rest:" + symbol + ":" + interval, CANDLES).orElse(List.of());
+    }
+
     void putStatus(StreamStatusResponse status, Duration ttl) {
         put("status", status, ttl);
     }

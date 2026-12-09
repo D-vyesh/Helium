@@ -15,10 +15,14 @@ management:
       show-details: never
   tracing:
     sampling:
-      probability: 1.0
+      probability: ${HELIUM_TRACE_SAMPLING_PROBABILITY:0.1}
   otlp:
     tracing:
-      endpoint: ${HELIUM_OTLP_ENDPOINT:http://otel-collector:4318/v1/traces}
+      # Spans are exported only when a collector is configured: set HELIUM_OTLP_ENDPOINT and
+      # HELIUM_OTLP_TRACING_EXPORT_ENABLED=true together.
+      endpoint: ${HELIUM_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
+      export:
+        enabled: ${HELIUM_OTLP_TRACING_EXPORT_ENABLED:false}
 
 helium:
   environment: production

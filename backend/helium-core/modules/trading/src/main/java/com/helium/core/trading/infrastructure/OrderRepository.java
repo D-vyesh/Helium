@@ -24,7 +24,31 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
         select tradingOrder from Order tradingOrder
         where tradingOrder.marketSymbol = :marketSymbol
           and tradingOrder.timeInForce = 'DAY'
-          and tradingOrder.status in ('OPEN', 'PARTIALLY_FILLED')
+          and tradingOrder.status in ('OPEN', 'PARTIALLY_FILLED', 'STOP_PENDING')
         """)
     List<Order> findOpenDayOrdersForUpdate(@Param("marketSymbol") String marketSymbol);
+
+    /** Open DAY orders placed before {@code closedAt}, i.e. due to expire at that close. */
+    @Query("""
+        select tradingOrder.id from Order tradingOrder
+        where tradingOrder.marketSymbol = :marketSymbol
+          and tradingOrder.timeInForce = 'DAY'
+          and tradingOrder.status in ('OPEN', 'PARTIALLY_FILLED', 'STOP_PENDING')
+          and tradingOrder.createdAt < :closedAt
+        order by tradingOrder.createdAt asc
+        """)
+    List<UUID> findOpenDayOrderIdsCreatedBefore(
+        @Param("marketSymbol") String marketSymbol,
+        @Param("closedAt") java.time.Instant closedAt
+    );
+
+    /** Orders still able to rest on the book, for per-user open order limits. */
+    @Query("""
+        select count(tradingOrder) from Order tradingOrder
+        where tradingOrder.userId = :userId
+          and tradingOrder.marketSymbol = :marketSymbol
+          and tradingOrder.status in ('RECEIVED', 'VALIDATED', 'FUNDS_RESERVED', 'SENT_TO_MATCHING',
+                                      'STOP_PENDING', 'OPEN', 'PARTIALLY_FILLED', 'CANCEL_REQUESTED')
+        """)
+    long countOpenOrders(@Param("userId") UUID userId, @Param("marketSymbol") String marketSymbol);
 }

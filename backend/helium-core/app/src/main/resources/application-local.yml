@@ -2,17 +2,6 @@ spring:
   config:
     activate:
       on-profile: local
-  mail:
-    host: ${HELIUM_SMTP_HOST:localhost}
-    port: ${HELIUM_SMTP_PORT:1025}
-    username: ${HELIUM_SMTP_USERNAME:}
-    password: ${HELIUM_SMTP_PASSWORD:}
-    properties:
-      mail:
-        smtp:
-          auth: ${HELIUM_SMTP_AUTH:false}
-          starttls:
-            enable: ${HELIUM_SMTP_STARTTLS:false}
 
 helium:
   email:

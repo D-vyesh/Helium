@@ -59,26 +59,18 @@ public class RegistrationTransactionService {
         if (existing.isPresent()) {
             UserAccount account = existing.get();
             if (account.status() == com.helium.core.authuser.domain.UserAccountStatus.EMAIL_UNVERIFIED) {
-                // Invalidate any unconsumed tokens
-                for (EmailVerificationToken token : verificationTokenRepository.findAllByUserIdAndConsumedAtIsNull(account.id())) {
-                    token.invalidate(now);
-                    verificationTokenRepository.save(token);
-                }
-                
-                // Update password
-                Credential credential = credentialRepository.findByUserId(account.id())
-                    .orElseThrow(() -> new IllegalStateException("Missing credential for user"));
-                credential.changePassword(passwordHash, now);
-                credentialRepository.save(credential);
-                
-                // Issue new token
-                verificationTokenRepository.save(EmailVerificationToken.issue(
+                // Anyone can submit this address, so the password must not change yet: the new hash
+                // waits on the new token and is applied only when that token is consumed (see
+                // EmailVerificationService.verify). Earlier tokens stay valid, so the owner's own link
+                // still verifies the account with the password they chose.
+                verificationTokenRepository.save(EmailVerificationToken.issueWithPendingPassword(
                     account.id(),
                     verificationTokenHash,
                     VERIFICATION_TOKEN_LIFETIME,
-                    now
+                    now,
+                    passwordHash
                 ));
-                
+
                 auditService.record(SecurityAuditEventType.AUTH_SIGNUP, account.id(), null, securityContext, "user re-registered (unverified)");
                 auditService.record(SecurityAuditEventType.EMAIL_VERIFICATION_ISSUED, account.id(), null, securityContext, "email verification token re-issued");
                 return account.id();
@@ -106,5 +98,23 @@ public class RegistrationTransactionService {
             "email verification token issued"
         );
         return account.id();
+    }
+
+    /** Suspends a new account that registration screening flagged, pending compliance review. */
+    @Transactional
+    public void holdForComplianceReview(UUID userId, SecurityContextData securityContext) {
+        UserAccount account = userAccountRepository.findByIdForUpdate(userId)
+            .orElseThrow(() -> new AuthValidationException("user account was not found"));
+        if (account.status() == com.helium.core.authuser.domain.UserAccountStatus.SUSPENDED) {
+            return;
+        }
+        account.suspend(clock.instant());
+        auditService.record(
+            SecurityAuditEventType.ACCOUNT_SUSPENDED,
+            userId,
+            null,
+            securityContext,
+            "held for compliance review after registration screening"
+        );
     }
 }

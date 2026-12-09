@@ -8,6 +8,7 @@ import jakarta.persistence.UniqueConstraint;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Entity
@@ -35,19 +36,43 @@ public class EmailVerificationToken {
     @Column(name = "consumed_at")
     private Instant consumedAt;
 
+    /**
+     * Password hash chosen when an unverified address was registered again. It is applied to the
+     * credential only when this token is consumed, so re-registering never changes the password of an
+     * account the caller has not proven they own.
+     */
+    @Column(name = "pending_password_hash", updatable = false, length = 255)
+    private String pendingPasswordHash;
+
     protected EmailVerificationToken() {
     }
 
-    private EmailVerificationToken(UUID userId, String tokenHash, Duration lifetime, Instant now) {
+    private EmailVerificationToken(UUID userId, String tokenHash, Duration lifetime, Instant now, String pendingPasswordHash) {
         this.id = UUID.randomUUID();
         this.userId = Objects.requireNonNull(userId, "userId");
         this.tokenHash = requireHash(tokenHash);
         this.createdAt = Objects.requireNonNull(now, "now");
         this.expiresAt = now.plus(Objects.requireNonNull(lifetime, "lifetime"));
+        this.pendingPasswordHash = pendingPasswordHash;
     }
 
     public static EmailVerificationToken issue(UUID userId, String tokenHash, Duration lifetime, Instant now) {
-        return new EmailVerificationToken(userId, tokenHash, lifetime, now);
+        return new EmailVerificationToken(userId, tokenHash, lifetime, now, null);
+    }
+
+    /** Issues a token that, once consumed, also sets the account password to {@code pendingPasswordHash}. */
+    public static EmailVerificationToken issueWithPendingPassword(
+        UUID userId,
+        String tokenHash,
+        Duration lifetime,
+        Instant now,
+        String pendingPasswordHash
+    ) {
+        Objects.requireNonNull(pendingPasswordHash, "pendingPasswordHash");
+        if (pendingPasswordHash.isBlank()) {
+            throw new AuthValidationException("pendingPasswordHash is invalid");
+        }
+        return new EmailVerificationToken(userId, tokenHash, lifetime, now, pendingPasswordHash);
     }
 
     public void consume(Instant now) {
@@ -68,6 +93,14 @@ public class EmailVerificationToken {
 
     public UUID userId() {
         return userId;
+    }
+
+    public Optional<String> pendingPasswordHash() {
+        return Optional.ofNullable(pendingPasswordHash);
+    }
+
+    public boolean isConsumed() {
+        return consumedAt != null;
     }
 
     private static String requireHash(String value) {

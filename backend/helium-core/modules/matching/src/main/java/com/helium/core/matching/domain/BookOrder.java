@@ -53,6 +53,13 @@ public class BookOrder {
     @Column(name = "time_in_force", nullable = false, updatable = false, length = 20)
     private String timeInForce;
 
+    /**
+     * The user who owns the order, used for self-trade prevention. Nullable for rows written
+     * before V37 and for internal/synthetic orders.
+     */
+    @Column(name = "owner_id", updatable = false)
+    private UUID ownerId;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 40)
     private MatchingOrderStatus status;
@@ -86,6 +93,7 @@ public class BookOrder {
         BigDecimal limitPrice,
         BigDecimal stopPrice,
         String timeInForce,
+        UUID ownerId,
         MatchingOrderStatus initialStatus,
         long receivedSequence,
         Instant now
@@ -100,6 +108,7 @@ public class BookOrder {
         this.limitPrice = MatchingNumbers.positive(limitPrice, "limitPrice");
         this.stopPrice = stopPrice == null ? null : MatchingNumbers.positive(stopPrice, "stopPrice");
         this.timeInForce = Objects.requireNonNull(timeInForce, "timeInForce");
+        this.ownerId = ownerId;
         if (receivedSequence < 1) {
             throw new MatchingValidationException("received sequence must be positive");
         }
@@ -110,7 +119,7 @@ public class BookOrder {
         this.updatedAt = now;
     }
 
-    /** Factory for LIMIT, MARKET, and POST_ONLY orders — starts ACTIVE. */
+    /** Factory for LIMIT, MARKET, and POST_ONLY orders — starts ACTIVE, GTC, no owner. */
     public static BookOrder accept(
         UUID orderId,
         String requestHash,
@@ -122,9 +131,32 @@ public class BookOrder {
         long receivedSequence,
         Instant now
     ) {
+        return accept(orderId, requestHash, marketSymbol, side, orderType, quantity, limitPrice,
+            "GTC", null, receivedSequence, now);
+    }
+
+    /**
+     * Factory for LIMIT, MARKET, and POST_ONLY orders — starts ACTIVE.
+     *
+     * <p>For MARKET orders {@code limitPrice} is the protection price: the highest price a BUY may
+     * pay (the price its funds were reserved at) or the lowest price a SELL accepts.
+     */
+    public static BookOrder accept(
+        UUID orderId,
+        String requestHash,
+        String marketSymbol,
+        MatchingOrderSide side,
+        MatchingOrderType orderType,
+        BigDecimal quantity,
+        BigDecimal limitPrice,
+        String timeInForce,
+        UUID ownerId,
+        long receivedSequence,
+        Instant now
+    ) {
         return new BookOrder(
             orderId, requestHash, marketSymbol, side, orderType,
-            quantity, limitPrice, null, "GTC",
+            quantity, limitPrice, null, timeInForce == null ? "GTC" : timeInForce, ownerId,
             MatchingOrderStatus.ACTIVE, receivedSequence, now
         );
     }
@@ -142,10 +174,28 @@ public class BookOrder {
         long receivedSequence,
         Instant now
     ) {
+        return acceptStop(orderId, requestHash, marketSymbol, side, quantity, limitPrice, stopPrice,
+            timeInForce, null, receivedSequence, now);
+    }
+
+    /** Factory for STOP_LIMIT orders with an owner, used for self-trade prevention after release. */
+    public static BookOrder acceptStop(
+        UUID orderId,
+        String requestHash,
+        String marketSymbol,
+        MatchingOrderSide side,
+        BigDecimal quantity,
+        BigDecimal limitPrice,
+        BigDecimal stopPrice,
+        String timeInForce,
+        UUID ownerId,
+        long receivedSequence,
+        Instant now
+    ) {
         Objects.requireNonNull(stopPrice, "stopPrice is required for STOP_LIMIT orders");
         return new BookOrder(
             orderId, requestHash, marketSymbol, side, MatchingOrderType.STOP_LIMIT,
-            quantity, limitPrice, stopPrice, timeInForce,
+            quantity, limitPrice, stopPrice, timeInForce == null ? "GTC" : timeInForce, ownerId,
             MatchingOrderStatus.STOP_PENDING, receivedSequence, now
         );
     }
@@ -154,7 +204,7 @@ public class BookOrder {
      * Releases a stop-limit order into the active book.
      * Transitions STOP_PENDING → ACTIVE and clears the stopPrice to free the partial index slot.
      */
-    public void release(Instant now) {
+    public long release(Instant now) {
         if (status != MatchingOrderStatus.STOP_PENDING) {
             throw new MatchingValidationException("only STOP_PENDING orders can be released");
         }
@@ -162,6 +212,7 @@ public class BookOrder {
         this.stopPrice = null;
         this.lastOrderOffset++;
         this.updatedAt = Objects.requireNonNull(now, "now");
+        return lastOrderOffset;
     }
 
     /**
@@ -183,10 +234,8 @@ public class BookOrder {
         if (!matchable() || !restingOrder.matchable() || side == restingOrder.side) {
             return false;
         }
-        if (orderType == MatchingOrderType.MARKET) {
-            // MARKET orders always cross any resting order
-            return true;
-        }
+        // MARKET orders carry their protection price as limitPrice, so the same comparison caps
+        // how far a market order may sweep the book.
         if (side == MatchingOrderSide.BUY) {
             return limitPrice.compareTo(restingOrder.limitPrice) >= 0;
         }
@@ -206,8 +255,18 @@ public class BookOrder {
         return lastOrderOffset;
     }
 
+    /** True when both orders belong to the same known user (self-trade). */
+    public boolean sameOwnerAs(BookOrder other) {
+        return ownerId != null && other != null && ownerId.equals(other.ownerId);
+    }
+
+    /** Resting or stop-pending orders can still be cancelled or expired. */
+    public boolean cancellable() {
+        return matchable() || status == MatchingOrderStatus.STOP_PENDING;
+    }
+
     public long cancel(Instant now) {
-        if (!matchable()) {
+        if (!cancellable()) {
             throw new MatchingValidationException("order is not cancellable");
         }
         this.lastOrderOffset++;
@@ -217,7 +276,7 @@ public class BookOrder {
     }
 
     public long expire(Instant now) {
-        if (!matchable()) {
+        if (!cancellable()) {
             throw new MatchingValidationException("order is not expirable");
         }
         this.lastOrderOffset++;
@@ -278,6 +337,14 @@ public class BookOrder {
 
     public String timeInForce() {
         return timeInForce;
+    }
+
+    public UUID ownerId() {
+        return ownerId;
+    }
+
+    public BigDecimal quantity() {
+        return quantity;
     }
 
     public MatchingOrderStatus status() {

@@ -17,7 +17,14 @@ public interface MatchingEventPort {
     record OrderAcceptedEvent(UUID orderId, String marketSymbol, long marketSequence, long orderOffset) {
     }
 
-    record OrderCancelledEvent(UUID orderId, String marketSymbol, long marketSequence, long orderOffset) {
+    /**
+     * @param engineInitiated true when the engine cancelled the order on its own (IOC/FOK/MARKET
+     *                        remainder or self-trade prevention) rather than at the user's request
+     */
+    record OrderCancelledEvent(UUID orderId, String marketSymbol, long marketSequence, long orderOffset, boolean engineInitiated) {
+        public OrderCancelledEvent(UUID orderId, String marketSymbol, long marketSequence, long orderOffset) {
+            this(orderId, marketSymbol, marketSequence, orderOffset, false);
+        }
     }
 
     record OrderExpiredEvent(UUID orderId, String marketSymbol, long marketSequence, long orderOffset) {

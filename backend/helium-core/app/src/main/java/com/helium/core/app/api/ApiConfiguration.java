@@ -20,6 +20,14 @@ import org.springframework.web.filter.CorsFilter;
 @Configuration
 @EnableConfigurationProperties(ApiKeyProperties.class)
 public class ApiConfiguration {
+    /** Comma-separated origin patterns (HELIUM_CORS_ALLOWED_ORIGIN_PATTERNS) shared by REST and WebSocket. */
+    public static List<String> parseOriginPatterns(String value) {
+        return java.util.Arrays.stream(value == null ? new String[0] : value.split(","))
+            .map(String::trim)
+            .filter(pattern -> !pattern.isEmpty())
+            .toList();
+    }
+
     @Bean
     OpenAPI heliumOpenApi() {
         return new OpenAPI().info(new Info()
@@ -29,10 +37,12 @@ public class ApiConfiguration {
     }
 
     @Bean
-    CorsFilter corsFilter() {
+    CorsFilter corsFilter(
+        @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://*.vercel.app,https://*.onrender.com}") String originPatterns
+    ) {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(List.of("http://localhost:*", "https://*.helium.exchange", "https://*.vercel.app", "https://*.onrender.com"));
-        configuration.setAllowedMethods(List.of("GET", "POST", "DELETE", "OPTIONS"));
+        configuration.setAllowedOriginPatterns(parseOriginPatterns(originPatterns));
+        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of(
             "Authorization", "Content-Type", "X-Requested-With",
             "X-API-Key", "X-API-Signature", "X-API-Timestamp", "X-API-Nonce", "X-API-Body-SHA256",
@@ -62,7 +72,9 @@ public class ApiConfiguration {
             .authorizeHttpRequests(authorize -> authorize
                 // Public endpoints
                 .requestMatchers("/health").permitAll()
-                .requestMatchers("/actuator/**").permitAll()
+                // Only health (Render health check) and info are public; metrics need an admin.
+                .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                .requestMatchers("/actuator/**").hasAnyAuthority("SCOPE_ADMIN", "ROLE_ADMIN")
                 .requestMatchers("/auth/**").permitAll()
                 .requestMatchers("/api/v1/auth/**").permitAll()
                 .requestMatchers("/public/**").permitAll()

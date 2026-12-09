@@ -23,6 +23,8 @@ public class ResendEmailService implements EmailService {
     private final EmailTemplates templates;
     private final RestClient restClient;
     private final String apiKey;
+    static final String TEST_SENDER = "onboarding@resend.dev";
+    private volatile boolean warnedTestSender;
 
     public ResendEmailService(
             EmailProperties props, 
@@ -112,6 +114,22 @@ public class ResendEmailService implements EmailService {
         );
     }
 
+    /**
+     * HELIUM_EMAIL_FROM (an address on a domain verified in Resend) with HELIUM_EMAIL_FROM_NAME. Without
+     * it, Resend's test sender is used, which only delivers to the Resend account owner's own address.
+     */
+    String sender() {
+        String from = props.fromAddress();
+        if (from == null || from.isBlank()) {
+            if (!warnedTestSender) {
+                warnedTestSender = true;
+                log.warn("HELIUM_EMAIL_FROM is not set: sending from Resend's test sender {}, which only delivers to the Resend account owner. Verify a domain in Resend and set HELIUM_EMAIL_FROM.", TEST_SENDER);
+            }
+            return "Helium <" + TEST_SENDER + ">";
+        }
+        return props.fromName() + " <" + from.trim() + ">";
+    }
+
     private void send(String to, String subject, String htmlBody) {
         if (apiKey == null || apiKey.isBlank()) {
             log.error("Failed to send email to={} subject={}: Resend API key is missing", to, subject);
@@ -119,11 +137,8 @@ public class ResendEmailService implements EmailService {
         }
         
         try {
-            // For Resend Free Tier, you must send from onboarding@resend.dev unless you verify a domain.
-            String from = "onboarding@resend.dev";
-
             Map<String, Object> payload = Map.of(
-                "from", "Helium <" + from + ">",
+                "from", sender(),
                 "to", to,
                 "subject", subject,
                 "html", htmlBody

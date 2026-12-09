@@ -42,6 +42,7 @@ class OrderPlacementService implements OrderPlacementPort {
     private final TradingSecurityContext securityContext;
     private final TradingAdvisoryLockService lockService;
     private final RiskSurveillanceEngine riskSurveillanceEngine;
+    private final RiskLimitService riskLimitService;
     private final Clock clock;
 
     OrderPlacementService(
@@ -58,6 +59,7 @@ class OrderPlacementService implements OrderPlacementPort {
         TradingSecurityContext securityContext,
         TradingAdvisoryLockService lockService,
         RiskSurveillanceEngine riskSurveillanceEngine,
+        RiskLimitService riskLimitService,
         Clock clock
     ) {
         this.orderRepository = orderRepository;
@@ -73,6 +75,7 @@ class OrderPlacementService implements OrderPlacementPort {
         this.securityContext = securityContext;
         this.lockService = lockService;
         this.riskSurveillanceEngine = riskSurveillanceEngine;
+        this.riskLimitService = riskLimitService;
         this.clock = clock;
     }
 
@@ -131,7 +134,8 @@ class OrderPlacementService implements OrderPlacementPort {
         );
 
         order.validateAgainst(market, clock.instant());
-        
+        riskLimitService.check(userId, market, order);
+
         String assetCode;
         BigDecimal reserveAmount;
 
@@ -188,7 +192,8 @@ class OrderPlacementService implements OrderPlacementPort {
                 order.timeInForce().name(),
                 order.quantity(),
                 order.limitPrice(),
-                order.stopPrice()
+                order.stopPrice(),
+                order.userId()
             )));
         }
 
