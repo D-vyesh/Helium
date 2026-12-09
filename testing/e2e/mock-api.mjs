@@ -3,10 +3,16 @@
  *
  * Serves the REST endpoints and WebSocket streams the web app calls, with
  * synthetic data: prices are a seeded random walk, every login is the same
- * sample account, and nothing touches a real exchange or blockchain.
+ * sample account, and nothing trades on a real exchange or touches a blockchain.
+ *
+ * It lists the same markets as the real backend (BTC, ETH and SOL against
+ * USDT). At start it reads each market's current price from Binance, or from
+ * Binance.US where Binance is blocked, and the random walk ends at that price.
+ * If neither answers, it uses the prices built into MARKET_DEFS.
  *
  *   node testing/e2e/mock-api.mjs                 # http://localhost:8090
  *   MOCK_API_PORT=9000 node testing/e2e/mock-api.mjs
+ *   MOCK_LIVE_PRICES=0 node testing/e2e/mock-api.mjs   # offline: built-in prices
  *
  * Behaviour worth knowing when writing tests:
  * - Only 1-minute candles are served; other intervals return 503, like the
@@ -70,16 +76,45 @@ const DAY = 24 * HOUR;
 
 /* ---- markets ------------------------------------------------------------ */
 
+/**
+ * The real backend's markets (HELIUM_MARKET_DATA_SYMBOLS and migration V19).
+ * `price` is only a fallback for when Binance can't be reached; it was the
+ * live price on 2026-12-09.
+ */
 const MARKET_DEFS = [
-  { symbol: "BTCUSDT", baseAsset: "BTC", price: 104_250, priceScale: 2, quantityScale: 5, minuteVolume: 6, sigma: 0.0011, drift: 0.000014 },
-  { symbol: "ETHUSDT", baseAsset: "ETH", price: 3_870.4, priceScale: 2, quantityScale: 4, minuteVolume: 85, sigma: 0.0014, drift: 0.000021 },
-  { symbol: "SOLUSDT", baseAsset: "SOL", price: 212.38, priceScale: 2, quantityScale: 2, minuteVolume: 950, sigma: 0.0019, drift: -0.000024 },
-  { symbol: "XRPUSDT", baseAsset: "XRP", price: 2.3412, priceScale: 4, quantityScale: 1, minuteVolume: 95_000, sigma: 0.0017, drift: 0.000009 },
-  { symbol: "ADAUSDT", baseAsset: "ADA", price: 0.9821, priceScale: 4, quantityScale: 1, minuteVolume: 120_000, sigma: 0.0018, drift: -0.000016 },
-  { symbol: "DOGEUSDT", baseAsset: "DOGE", price: 0.31245, priceScale: 5, quantityScale: 0, minuteVolume: 640_000, sigma: 0.0021, drift: 0.000031 },
-  { symbol: "LINKUSDT", baseAsset: "LINK", price: 24.61, priceScale: 3, quantityScale: 2, minuteVolume: 3_100, sigma: 0.0018, drift: -0.000006 },
-  { symbol: "LTCUSDT", baseAsset: "LTC", price: 118.2, priceScale: 2, quantityScale: 3, minuteVolume: 720, sigma: 0.0015, drift: 0.000004 }
+  { symbol: "BTCUSDT", baseAsset: "BTC", price: 48_320, priceScale: 2, quantityScale: 5, minuteVolume: 6, sigma: 0.0011, drift: 0.000014 },
+  { symbol: "ETHUSDT", baseAsset: "ETH", price: 1_440, priceScale: 2, quantityScale: 4, minuteVolume: 85, sigma: 0.0014, drift: 0.000021 },
+  { symbol: "SOLUSDT", baseAsset: "SOL", price: 60.35, priceScale: 2, quantityScale: 2, minuteVolume: 950, sigma: 0.0019, drift: -0.000024 }
 ];
+
+const PRICE_SOURCES = [
+  ["Binance", "https://api.binance.com"],
+  ["Binance.US", "https://api.binance.us"]
+];
+
+/**
+ * Current prices for `symbols`, from the first source that answers in time.
+ * Returns an empty map when live prices are turned off or nothing answers.
+ */
+async function fetchStartPrices(symbols) {
+  if (process.env.MOCK_LIVE_PRICES === "0") return { source: "built-in (MOCK_LIVE_PRICES=0)", prices: new Map() };
+  const query = encodeURIComponent(JSON.stringify(symbols));
+  for (const [name, origin] of PRICE_SOURCES) {
+    try {
+      const response = await fetch(`${origin}/api/v3/ticker/price?symbols=${query}`, { signal: AbortSignal.timeout(3_000) });
+      if (!response.ok) continue;
+      const prices = new Map();
+      for (const item of await response.json()) {
+        const price = Number(item.price);
+        if (Number.isFinite(price) && price > 0) prices.set(item.symbol, price);
+      }
+      if (prices.size === symbols.length) return { source: name, prices };
+    } catch {
+      // Unreachable or too slow: try the next source.
+    }
+  }
+  return { source: "built-in (Binance unreachable)", prices: new Map() };
+}
 
 function buildMarket(def, now) {
   const returns = Array.from({ length: HISTORY_MINUTES }, () => def.drift + gaussian() * def.sigma);
@@ -286,9 +321,7 @@ function createAccount(markets, now) {
       ["USDT", 18_450.32],
       ["BTC", 0.4215],
       ["ETH", 5.8],
-      ["SOL", 120.5],
-      ["LINK", 340],
-      ["DOGE", 15_000]
+      ["SOL", 120.5]
     ].map(([asset, available]) => [asset, { available, locked: 0 }])
   );
 
@@ -327,12 +360,10 @@ function createAccount(markets, now) {
       limitPrice: round(price("SOLUSDT") * 0.93, 2), stopPrice: round(price("SOLUSDT") * 0.94, 2), createdAt: at(30 * HOUR)
     }),
     filled("BTCUSDT", "SELL", 0.02, 1.012, 20 * HOUR),
-    order({ marketSymbol: "XRPUSDT", side: "BUY", orderType: "LIMIT", status: "CANCELLED", quantity: 1200, limitPrice: round(price("XRPUSDT") * 0.95, 4), createdAt: at(2 * DAY) }),
-    filled("LINKUSDT", "BUY", 340, 0.91, 3 * DAY),
-    filled("DOGEUSDT", "BUY", 15_000, 0.88, 4 * DAY),
+    order({ marketSymbol: "ETHUSDT", side: "BUY", orderType: "LIMIT", status: "CANCELLED", quantity: 1.5, limitPrice: round(price("ETHUSDT") * 0.95, 2), createdAt: at(2 * DAY) }),
     filled("SOLUSDT", "BUY", 120.5, 1.04, 5 * DAY),
     filled("ETHUSDT", "BUY", 6.85, 0.93, 8 * DAY),
-    order({ marketSymbol: "ADAUSDT", side: "BUY", orderType: "LIMIT", timeInForce: "IOC", status: "EXPIRED", quantity: 500, limitPrice: round(price("ADAUSDT") * 0.9, 4), createdAt: at(9 * DAY) }),
+    order({ marketSymbol: "SOLUSDT", side: "BUY", orderType: "LIMIT", timeInForce: "IOC", status: "EXPIRED", quantity: 25, limitPrice: round(price("SOLUSDT") * 0.9, 2), createdAt: at(9 * DAY) }),
     filled("BTCUSDT", "BUY", 0.4415, 0.94, 12 * DAY)
   ];
 
@@ -592,9 +623,16 @@ function decimals(value) {
 
 /* ---- server ---------------------------------------------------------------- */
 
-export function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 8090), tickMs = 1000, log = true } = {}) {
+export async function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 8090), tickMs = 1000, log = true } = {}) {
+  const start = await fetchStartPrices(MARKET_DEFS.map((def) => def.symbol));
   const startedAt = Date.now();
-  const markets = new Map(MARKET_DEFS.map((def) => [def.symbol, buildMarket(def, startedAt)]));
+  const markets = new Map(
+    MARKET_DEFS.map((def) => {
+      const livePrice = start.prices.get(def.symbol);
+      const startDef = livePrice ? { ...def, price: round(livePrice, def.priceScale) } : def;
+      return [def.symbol, buildMarket(startDef, startedAt)];
+    })
+  );
   const account = createAccount(markets, startedAt);
   const sockets = new Set();
 
@@ -1163,7 +1201,7 @@ export function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 8090),
 
   return new Promise((resolve) => {
     server.listen(port, () => {
-      if (log) console.log(`Helium mock API on http://localhost:${port} (synthetic data)`);
+      if (log) console.log(`Helium mock API on http://localhost:${port} (synthetic data, start prices: ${start.source})`);
       resolve({
         port,
         close: () =>
