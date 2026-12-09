@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartCredit } from "@/components/charts/chart-credit";
 import { INDICATORS, PriceChart, type ChartStyle, type CrosshairKind, type IndicatorKey } from "@/components/charts/price-chart";
 import { Button } from "@/components/ui/button";
 import { Dropdown, DropdownCheckboxItem, DropdownItem, DropdownLabel, DropdownSeparator } from "@/components/ui/dropdown";
@@ -156,7 +157,6 @@ export function ChartPanel({ symbol, className }: Readonly<{ symbol: string; cla
           </Tooltip>
         ) : null}
         <div className="ml-auto flex items-center gap-2">
-          {data.source === "derived" ? <span className="hidden text-[0.6875rem] text-mist 2xl:inline">Built from 1-minute candles</span> : null}
           <Tooltip label={fullscreen ? "Exit full screen (Esc)" : "Full screen"}>
             <button
               aria-label={fullscreen ? "Exit full screen" : "Full screen chart"}
@@ -220,6 +220,10 @@ export function ChartPanel({ symbol, className }: Readonly<{ symbol: string; cla
           ))}
         </div>
       ) : null}
+      <div className="flex min-h-7 items-center justify-between gap-3 border-t border-border/60 px-3 py-1 text-[0.6875rem] text-mist">
+        <span className="truncate">{data.source === "derived" ? "Built from 1-minute candles" : null}</span>
+        <ChartCredit />
+      </div>
       {fullscreen ? (
         <Button className="sr-only focus:not-sr-only" onClick={() => setFullscreen(false)} size="sm" variant="secondary">
           Exit full screen

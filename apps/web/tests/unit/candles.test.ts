@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CandleResponse } from "@/lib/api/types";
-import { aggregateBars, applyLastPrice, bucketStart, mergeCandles, timeframe, toBars, type Bar } from "@/lib/market/candles";
+import { aggregateBars, applyLastPrice, bucketStart, chartUpdateKind, mergeCandles, timeframe, toBars, type Bar } from "@/lib/market/candles";
 
 const minute = 60_000;
 const at = (iso: string) => Date.parse(iso);
@@ -89,5 +89,37 @@ describe("applyLastPrice", () => {
   it("ignores missing prices and prices older than the last bar", () => {
     expect(applyLastPrice(bars, null, "5m", at("2026-12-09T10:03:00Z"))).toEqual(bars);
     expect(applyLastPrice(bars, 50, "5m", at("2026-12-09T10:00:00Z") - 10 * minute)).toEqual(bars);
+  });
+});
+
+describe("chartUpdateKind", () => {
+  const history = [bar("2026-12-09T10:00:00Z", 1, 2, 1, 2), bar("2026-12-09T10:01:00Z", 2, 3, 2, 3), bar("2026-12-09T10:02:00Z", 3, 3, 3, 3)];
+  const withLast = (close: number) => [...history.slice(0, -1), { ...history[2], high: Math.max(3, close), close }];
+
+  it("sees no change in equal bars", () => {
+    expect(chartUpdateKind(history, history.map((item) => ({ ...item })))).toBe("same");
+    expect(chartUpdateKind([], [])).toBe("same");
+  });
+
+  it("sees a moving last bar", () => {
+    expect(chartUpdateKind(history, withLast(3.5))).toBe("last");
+  });
+
+  it("sees a new bar, even when the one before it was finalised", () => {
+    const next = [...withLast(3.2), bar("2026-12-09T10:03:00Z", 3.2, 3.2, 3.2, 3.2)];
+    expect(chartUpdateKind(history, next)).toBe("append");
+  });
+
+  it("reloads when older bars changed or were trimmed", () => {
+    const corrected = [{ ...history[0], close: 1.5 }, ...history.slice(1)];
+    expect(chartUpdateKind(history, corrected)).toBe("replace");
+    expect(chartUpdateKind(history, [...history.slice(1), bar("2026-12-09T10:03:00Z", 3, 3, 3, 3)])).toBe("replace");
+  });
+
+  it("reloads for a different series or more than one new bar", () => {
+    const shifted = history.map((item) => ({ ...item, time: item.time + 3600 }));
+    expect(chartUpdateKind(history, shifted)).toBe("replace");
+    expect(chartUpdateKind(history, [...history, bar("2026-12-09T10:03:00Z", 3, 3, 3, 3), bar("2026-12-09T10:04:00Z", 3, 3, 3, 3)])).toBe("replace");
+    expect(chartUpdateKind([], history)).toBe("replace");
   });
 });

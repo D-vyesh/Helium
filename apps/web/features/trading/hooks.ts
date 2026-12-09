@@ -22,10 +22,11 @@ export type ChartBars = {
 /**
  * Bars for the chart at any timeframe.
  *
- * 1. Ask the API for the timeframe directly and keep the current bar moving
- *    with the live ticker.
+ * 1. Ask the API for the timeframe directly.
  * 2. If the API doesn't serve that timeframe, roll real 1-minute candles up
  *    into it, and merge pushed 1-minute candles as they arrive.
+ *
+ * Either way the live ticker moves the newest bar with every price update.
  */
 export function useChartBars(symbol: string, label: Timeframe): ChartBars {
   const queryClient = useQueryClient();
@@ -62,17 +63,19 @@ export function useChartBars(symbol: string, label: Timeframe): ChartBars {
   );
   useMarketStream(needMinutes ? symbol : "", "candles", onCandles);
 
-  // In direct mode the ticker keeps the newest bar current between refetches.
-  const ticker = useLiveTicker(symbol, { live: !needMinutes, refetchInterval: 15_000 });
-  const now = useNow(needMinutes ? null : 5_000);
+  // The ticker moves the newest bar between candle updates. Its own timestamp decides which bar a
+  // price belongs to, so a late or stalled ticker can't redraw an older bar or open a new one early.
+  const ticker = useLiveTicker(symbol, { refetchInterval: 15_000 });
+  const lastPrice = ticker.data?.lastPrice;
+  const pricedAt = ticker.data?.updatedAt ? Date.parse(ticker.data.updatedAt) : Number.NaN;
 
   const bars = useMemo(() => {
-    if (!needMinutes && direct.data) {
-      return applyLastPrice(toBars(direct.data), ticker.data?.lastPrice, frame.label, now);
-    }
-    if (minutes.data) return aggregateBars(toBars(minutes.data), frame.label);
-    return [];
-  }, [needMinutes, direct.data, minutes.data, ticker.data?.lastPrice, frame.label, now]);
+    let candles: Bar[];
+    if (!needMinutes && direct.data) candles = toBars(direct.data);
+    else if (minutes.data) candles = aggregateBars(toBars(minutes.data), frame.label);
+    else return [];
+    return Number.isFinite(pricedAt) ? applyLastPrice(candles, lastPrice, frame.label, pricedAt) : candles;
+  }, [needMinutes, direct.data, minutes.data, lastPrice, pricedAt, frame.label]);
 
   const active = needMinutes ? minutes : direct;
   return {
@@ -82,17 +85,6 @@ export function useChartBars(symbol: string, label: Timeframe): ChartBars {
     source: needMinutes && !isMinute ? "derived" : "direct",
     refetch: () => void active.refetch()
   };
-}
-
-/** Wall-clock time that re-renders every `intervalMs` (null pauses it). */
-function useNow(intervalMs: number | null) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (intervalMs === null) return;
-    const id = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(id);
-  }, [intervalMs]);
-  return now;
 }
 
 /** Refreshes orders, fills and balances when the private trading stream reports a change. */

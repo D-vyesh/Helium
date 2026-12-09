@@ -98,3 +98,39 @@ export function applyLastPrice(bars: readonly Bar[], price: number | null | unde
   const updated: Bar = { ...last, high: Math.max(last.high, price), low: Math.min(last.low, price), close: price };
   return [...bars.slice(0, -1), updated];
 }
+
+export type ChartUpdateKind = "same" | "last" | "append" | "replace";
+
+function sameBar(left: Bar, right: Bar) {
+  return (
+    left.time === right.time &&
+    left.open === right.open &&
+    left.high === right.high &&
+    left.low === right.low &&
+    left.close === right.close &&
+    left.volume === right.volume
+  );
+}
+
+/**
+ * How `next` differs from `prev`, so the chart can patch its newest bars
+ * instead of reloading everything:
+ * - same: nothing changed;
+ * - last: only the newest bar changed;
+ * - append: one bar was added after it (the bar before may have changed too);
+ * - replace: anything else, such as changed history, a new symbol or timeframe.
+ */
+export function chartUpdateKind(prev: readonly Bar[], next: readonly Bar[]): ChartUpdateKind {
+  if (prev === next) return "same";
+  if (!prev.length || !next.length) return prev.length === next.length ? "same" : "replace";
+  const added = next.length - prev.length;
+  if (added !== 0 && added !== 1) return "replace";
+  const lastIndex = prev.length - 1;
+  for (let index = 0; index < lastIndex; index += 1) {
+    if (!sameBar(prev[index], next[index])) return "replace";
+  }
+  const prevLast = prev[lastIndex];
+  if (next[lastIndex].time !== prevLast.time) return "replace";
+  if (added === 1) return next[lastIndex + 1].time > prevLast.time ? "append" : "replace";
+  return sameBar(prevLast, next[lastIndex]) ? "same" : "last";
+}

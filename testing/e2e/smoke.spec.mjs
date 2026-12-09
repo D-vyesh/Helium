@@ -183,3 +183,85 @@ test.describe("admin", () => {
     else await expect(page.getByText("Nothing to review")).toBeVisible();
   });
 });
+
+/* ---- price chart ---------------------------------------------------------- */
+
+const rangeWidth = ([from, to]) => to - from;
+
+/** The bars the chart shows, as [first, last] logical indexes. */
+async function visibleRange(plot) {
+  const value = await plot.getAttribute("data-visible-range");
+  return value.split(",").map(Number);
+}
+
+/** Zooms in with the mouse wheel, waits over a minute of live updates, and checks the zoom held. */
+async function expectZoomKept(page) {
+  const chart = page.locator("[data-last-close]");
+  await chart.scrollIntoViewIfNeeded();
+  const plot = chart.locator("[data-visible-range]");
+  await expect(plot).toHaveAttribute("data-visible-range", /,/);
+  const initial = rangeWidth(await visibleRange(plot));
+
+  const box = await chart.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.45);
+  // The chart caps each wheel step, so scroll a few times like a person would.
+  for (let step = 0; step < 6; step += 1) {
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(100);
+  }
+  await expect.poll(async () => rangeWidth(await visibleRange(plot))).toBeLessThan(initial * 0.8);
+  await page.mouse.move(1, 1);
+  const zoomed = rangeWidth(await visibleRange(plot));
+  const firstClose = await chart.getAttribute("data-last-close");
+
+  // Long enough for the 60-second candle refetch and at least one new 1-minute bar.
+  await page.waitForTimeout(65_000);
+  expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+  expect(await chart.getAttribute("data-last-close"), "the chart kept updating").not.toBe(firstClose);
+  expect(rangeWidth(await visibleRange(plot)), "zoom after a minute of live updates").toBeCloseTo(zoomed, 0);
+}
+
+test.describe("price chart", () => {
+  test("credits TradingView beside the homepage chart, not on it", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("[data-last-close]")).toBeVisible();
+    await expect(page.locator("#tv-attr-logo")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Charts by TradingView/ })).toHaveAttribute("href", "https://www.tradingview.com/");
+  });
+
+  test("the trade chart's newest bar follows the live price", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/trade?symbol=BTCUSDT");
+    const chart = page.locator("[data-last-close]");
+    await expect(chart).toBeVisible();
+    await expect(page.locator("#tv-attr-logo")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Charts by TradingView/ })).toBeVisible();
+
+    const first = await chart.getAttribute("data-last-close");
+    await expect.poll(() => chart.getAttribute("data-last-close"), { timeout: 15_000 }).not.toBe(first);
+    const headerPrice = page.locator("span.num.text-lg").first();
+    await expect
+      .poll(
+        async () => {
+          const [close, shown] = await Promise.all([chart.getAttribute("data-last-close"), headerPrice.textContent()]);
+          return Math.abs(Number(close) - Number((shown ?? "").replace(/[^0-9.]/g, "")));
+        },
+        { message: "chart close matches the header price", timeout: 15_000 }
+      )
+      .toBeLessThan(0.01);
+  });
+
+  test("zoom survives live updates on the trade chart", async ({ page }) => {
+    test.setTimeout(150_000);
+    await signIn(page);
+    await page.goto("/trade?symbol=BTCUSDT");
+    await page.getByRole("radio", { name: "15m" }).click();
+    await expectZoomKept(page);
+  });
+
+  test("zoom survives live updates on the homepage chart", async ({ page }) => {
+    test.setTimeout(150_000);
+    await page.goto("/");
+    await expectZoomKept(page);
+  });
+});

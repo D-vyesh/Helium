@@ -90,7 +90,7 @@ export function TradingTerminal() {
         </div>
       ) : (
         <>
-          <ViewSwitcher book={book} className="h-[calc(100dvh-27rem)] min-h-[340px]" symbol={symbol} tape={tape} />
+          <ViewSwitcher book={book} className="h-[calc(100dvh-25.25rem)] min-h-[368px]" symbol={symbol} tape={tape} />
           <div className="fixed inset-x-2 bottom-[5.25rem] z-30 grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-canvas/85 p-2 backdrop-blur-md">
             <Button onClick={() => setSheetSide("BUY")} size="lg" variant="buy">
               Buy {market.baseAsset}

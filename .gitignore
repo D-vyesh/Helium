@@ -38,3 +38,6 @@ replay_pid*
 testing/e2e/screenshots/
 test-results/
 playwright-report/
+
+# Compressed build caches
+*.gz

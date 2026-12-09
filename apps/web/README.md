@@ -49,7 +49,7 @@ app/
 components/
   ui/               design-system primitives (Button, Card, DataTable, Dialog, Tabs, …)
   layout/           app shell, command palette, notifications, session gate
-  charts/           candlestick chart (lightweight-charts)
+  charts/           price chart (lightweight-charts), its TradingView credit
   brand/            the Helium mark
 features/<area>/    pages' building blocks and pure logic, one folder per area
 lib/                API client and types, WebSocket streams, query keys,
@@ -62,6 +62,7 @@ lib/                API client and types, WebSocket streams, query keys,
 - **Colour:** pearl for primary text and the primary button, mist for secondary text, ion for focus and links, green and red only for buy/sell and gains/losses, amber for warnings. The helium emission-spectrum colours belong to the brand (logo, homepage hero, active nav hairline) and nowhere else.
 - **Type:** IBM Plex Sans with tabular figures (`.num`) for every price and amount; IBM Plex Mono only for addresses, hashes and keys. Both are self-hosted through `next/font/local`.
 - **Charts:** series colours come from `lib/theme/chart-colors.ts`, a palette checked for colour-vision deficiency on the dark surface. Colour follows the asset, never its rank.
+- **Live charts:** each price update patches only the newest bar, and the view is re-fitted only for a new symbol or timeframe, so a user's zoom survives live data. The TradingView logo is off the plot; keep `ChartCredit` beside every chart, because the library's licence asks for that link (see `THIRD_PARTY_NOTICES.md`).
 
 ## Not built yet
 
