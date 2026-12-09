@@ -1,15 +1,29 @@
+"use client";
+
+import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import type { ReactNode } from "react";
 
-export function Tooltip({ label, children }: Readonly<{ label: string; children: ReactNode }>) {
+export function TooltipProvider({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <span className="group relative inline-flex">
+    <TooltipPrimitive.Provider delayDuration={300} skipDelayDuration={150}>
       {children}
-      <span
-        className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 hidden -translate-x-1/2 whitespace-nowrap rounded-sm border border-border bg-slate-950 px-2 py-1 text-xs text-foreground shadow-glow group-hover:block group-focus-within:block"
-        role="tooltip"
-      >
-        {label}
-      </span>
-    </span>
+    </TooltipPrimitive.Provider>
+  );
+}
+
+export function Tooltip({ label, children, side = "top" }: Readonly<{ label: ReactNode; children: ReactNode; side?: "top" | "bottom" | "left" | "right" }>) {
+  return (
+    <TooltipPrimitive.Root>
+      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipPrimitive.Portal>
+        <TooltipPrimitive.Content
+          className="glass z-50 max-w-xs rounded-sm px-2.5 py-1.5 text-xs text-pearl animate-fade-in"
+          side={side}
+          sideOffset={6}
+        >
+          {label}
+        </TooltipPrimitive.Content>
+      </TooltipPrimitive.Portal>
+    </TooltipPrimitive.Root>
   );
 }

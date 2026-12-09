@@ -11,15 +11,15 @@ export type ProblemDetail = {
 };
 
 const STATUS_MESSAGES: Record<number, string> = {
-  400: "The request was rejected by the backend.",
-  401: "Your session is not authenticated. Please sign in again.",
-  403: "You do not have permission to perform this action.",
-  404: "The requested resource was not found on the backend.",
-  409: "The request conflicts with the current backend state.",
-  422: "The backend could not process the submitted data.",
-  429: "Too many requests. Please slow down and retry shortly.",
-  500: "The backend encountered an internal error.",
-  503: "The backend is temporarily unavailable."
+  400: "Some of the details weren't accepted. Check them and try again.",
+  401: "Your session has ended. Log in again to continue.",
+  403: "Your account doesn't have permission to do that.",
+  404: "We couldn't find that. It may have been removed.",
+  409: "That changed while you were working. Refresh and try again.",
+  422: "Some of the details weren't accepted. Check them and try again.",
+  429: "Too many attempts. Wait a moment, then try again.",
+  500: "Something went wrong on our side. Try again in a moment.",
+  503: "Helium is temporarily unavailable. Try again in a moment."
 };
 
 export class ApiError extends Error {
@@ -53,7 +53,7 @@ export class ApiError extends Error {
 
 export class NetworkError extends Error {
   constructor(cause?: unknown) {
-    super("The HELIUM backend is unreachable. Check your connection or backend availability.");
+    super("Can't reach Helium. Check your connection and try again.");
     this.name = "NetworkError";
     this.cause = cause;
   }
@@ -61,7 +61,7 @@ export class NetworkError extends Error {
 
 export class ApiConfigurationError extends Error {
   constructor() {
-    super("NEXT_PUBLIC_HELIUM_API_BASE_URL is not configured. The frontend refuses to fabricate data without a backend.");
+    super("This site isn't connected to the Helium API (NEXT_PUBLIC_HELIUM_API_BASE_URL is not set).");
     this.name = "ApiConfigurationError";
   }
 }
@@ -74,5 +74,5 @@ export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.detail;
   if (error instanceof NetworkError || error instanceof ApiConfigurationError) return error.message;
   if (error instanceof Error) return error.message;
-  return "An unexpected error occurred.";
+  return "Something went wrong. Try again.";
 }

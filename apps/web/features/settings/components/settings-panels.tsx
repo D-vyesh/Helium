@@ -1,294 +1,374 @@
 "use client";
 
+import { Badge, statusTone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
+import { Field, Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
+import { SegmentedControl } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
 import { ErrorState, LoadingState } from "@/components/ui/state";
-import { ChangePasswordForm, TotpDisableForm, TotpSetupForm } from "@/features/auth/components/auth-forms";
+import { Switch } from "@/components/ui/switch";
+import { Tabs } from "@/components/ui/tabs";
+import { toast } from "@/components/ui/toast";
+import { BackupCodesList, ChangePasswordForm, TotpDisableForm, TotpSetupForm } from "@/features/auth/components/auth-forms";
 import { useAuthStore } from "@/features/auth/store";
+import { pairLabel, useMarkets } from "@/features/market-data/hooks";
 import { heliumApi } from "@/lib/api/client";
-import type { PriceAlertCondition, UserPreferencesBody } from "@/lib/api/types";
+import { errorMessage } from "@/lib/api/errors";
+import type { AuthSession, SessionUser, UserPreferences, UserPreferencesBody } from "@/lib/api/types";
+import { TIMEFRAMES } from "@/lib/market/candles";
 import { queryKeys } from "@/lib/query/keys";
-import { formatAmount } from "@/lib/utils/format";
+import { humanize, shortDate } from "@/lib/utils/format";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { Laptop, Smartphone } from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ApiKeysSection } from "./api-keys";
+import { PriceAlertsSection } from "./price-alerts";
+
+const TABS = ["profile", "security", "preferences", "alerts", "api-keys"] as const;
+type SettingsTab = (typeof TABS)[number];
 
 export function SettingsPanel() {
-  const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: queryKeys.session, queryFn: heliumApi.session });
-  const sessions = useQuery({ queryKey: queryKeys.authSessions, queryFn: heliumApi.sessions });
-  const endSession = useAuthStore((state) => state.endSession);
-  const [showChangePassword, setShowChangePassword] = useState(false);
-  const [showMfaSetup, setShowMfaSetup] = useState(false);
-  const [showMfaDisable, setShowMfaDisable] = useState(false);
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const requested = params.get("tab");
+  const tab: SettingsTab = (TABS as readonly string[]).includes(requested ?? "") ? (requested as SettingsTab) : "profile";
+  const session = useQuery({ queryKey: queryKeys.session, queryFn: heliumApi.session });
 
-  const revokeSession = useMutation({
-    mutationFn: heliumApi.revokeSession,
-    onSuccess: async (_, sessionId) => {
-      const revokedCurrent = sessions.data?.find((session) => session.id === sessionId)?.current;
-      if (revokedCurrent) {
-        endSession();
-      }
-      await queryClient.invalidateQueries({ queryKey: queryKeys.authSessions });
-    }
-  });
-
-  const revokeAll = useMutation({
-    mutationFn: heliumApi.revokeAllSessions,
-    onSuccess: async () => {
-      endSession();
-      await queryClient.invalidateQueries({ queryKey: queryKeys.authSessions });
-    }
-  });
-
-  if (query.isLoading) return <LoadingState label="Loading account" />;
-  if (query.isError) return <ErrorState title="Could not load account" error={query.error} onRetry={() => void query.refetch()} />;
-  const profile = query.data;
-  if (!profile) return null;
-
-  const hasMfa = profile.mfaEnabled;
+  if (session.isLoading) return <LoadingState label="Loading your account" rows={4} />;
+  if (session.isError || !session.data) {
+    return <ErrorState error={session.error} onRetry={() => void session.refetch()} title="Your account didn't load" />;
+  }
+  const profile = session.data;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
-      <section className="rounded border border-slate-800 bg-slate-900 p-4">
-        <h2 className="text-lg font-semibold">Profile</h2>
-        <dl className="mt-4 space-y-3 text-sm">
-          <Row label="Email" value={profile.email} />
-          <Row label="Display name" value={profile.displayName} />
-          <Row label="Account status" value={profile.status} />
-          <Row label="Email verified" value={profile.emailVerified ? "Yes" : "No"} />
-          <Row label="2FA" value={hasMfa ? "Enabled" : "Disabled"} />
-          <Row label="Roles" value={profile.roles.length ? profile.roles.join(", ") : "USER"} />
-          <Row label="Member since" value={new Date(profile.createdAt).toLocaleDateString()} />
-        </dl>
-      </section>
+    <Tabs
+      label="Settings sections"
+      onValueChange={(value) => router.replace(value === "profile" ? pathname : `${pathname}?tab=${value}`, { scroll: false })}
+      tabs={[
+        { value: "profile", label: "Profile", content: <ProfileSection profile={profile} /> },
+        {
+          value: "security",
+          label: "Security",
+          content: <SecuritySection profile={profile} />,
+          badge: profile.mfaEnabled ? null : <span aria-label="needs attention" className="h-1.5 w-1.5 rounded-full bg-warning" />
+        },
+        { value: "preferences", label: "Preferences", content: <PreferencesSection /> },
+        { value: "alerts", label: "Price alerts", content: <PriceAlertsSection /> },
+        { value: "api-keys", label: "API keys", content: <ApiKeysSection /> }
+      ]}
+      value={tab}
+    />
+  );
+}
 
-      <PreferencesPanel />
+/* ---- Shared layout ------------------------------------------------------- */
 
-      <section className="space-y-4" id="security">
-        <div className="rounded border border-slate-800 bg-slate-900 p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Password</h2>
-            <button
-              className="text-sm text-cyan-200 hover:text-cyan-100"
-              onClick={() => setShowChangePassword(!showChangePassword)}
-            >
-              {showChangePassword ? "Cancel" : "Change"}
-            </button>
-          </div>
-          {showChangePassword ? (
-            <div className="mt-4">
-              <ChangePasswordForm
-                onSuccess={() => {
-                  setShowChangePassword(false);
-                  void queryClient.invalidateQueries({ queryKey: queryKeys.session });
-                }}
-              />
-            </div>
-          ) : null}
-        </div>
+function SettingsCard({ title, description, actions, children }: Readonly<{ title: string; description?: ReactNode; actions?: ReactNode; children?: ReactNode }>) {
+  return (
+    <Card>
+      <CardHeader actions={actions}>
+        <CardTitle>{title}</CardTitle>
+        {description ? <CardDescription>{description}</CardDescription> : null}
+      </CardHeader>
+      {children ? <CardContent>{children}</CardContent> : null}
+    </Card>
+  );
+}
 
-        <div className="rounded border border-slate-800 bg-slate-900 p-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-semibold">Two-Factor Authentication</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {hasMfa ? "2FA is enabled on your account." : "Protect your account with an authenticator app."}
-              </p>
-            </div>
-            {!showMfaSetup && !showMfaDisable ? (
-              <button
-                className={`text-sm ${hasMfa ? "text-red-400 hover:text-red-300" : "text-cyan-200 hover:text-cyan-100"}`}
-                onClick={() => (hasMfa ? setShowMfaDisable(true) : setShowMfaSetup(true))}
-              >
-                {hasMfa ? "Disable" : "Enable"}
-              </button>
-            ) : null}
-          </div>
-          {showMfaSetup ? (
-            <div className="mt-4">
-              <TotpSetupForm
-                onSuccess={() => {
-                  setShowMfaSetup(false);
-                  void queryClient.invalidateQueries({ queryKey: queryKeys.session });
-                }}
-              />
-              <button className="mt-3 text-sm text-muted-foreground hover:text-foreground" onClick={() => setShowMfaSetup(false)}>Cancel</button>
-            </div>
-          ) : null}
-          {showMfaDisable ? (
-            <div className="mt-4">
-              <TotpDisableForm
-                onSuccess={() => {
-                  setShowMfaDisable(false);
-                  void queryClient.invalidateQueries({ queryKey: queryKeys.session });
-                }}
-              />
-              <button className="mt-3 text-sm text-muted-foreground hover:text-foreground" onClick={() => setShowMfaDisable(false)}>Cancel</button>
-            </div>
-          ) : null}
-        </div>
-      </section>
-
-      <section className="rounded border border-slate-800 bg-slate-900 p-4 lg:col-span-2" id="sessions">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-lg font-semibold">Active Sessions</h2>
-            <p className="mt-1 text-sm text-muted-foreground">Review devices signed in to your account.</p>
-          </div>
-          <button
-            className="rounded border border-red-500/40 px-3 py-2 text-sm font-medium text-red-300 hover:border-red-400 hover:text-red-200 disabled:opacity-50"
-            disabled={revokeAll.isPending || !sessions.data?.length}
-            onClick={() => revokeAll.mutate()}
-          >
-            {revokeAll.isPending ? "Revoking..." : "Logout all devices"}
-          </button>
-        </div>
-
-        <div className="mt-4">
-          {sessions.isLoading ? <LoadingState label="Loading sessions" /> : null}
-          {sessions.isError ? <ErrorState title="Could not load sessions" error={sessions.error} onRetry={() => void sessions.refetch()} /> : null}
-          {sessions.data?.length ? (
-            <div className="overflow-hidden rounded border border-slate-800">
-              {sessions.data.map((session) => (
-                <div key={session.id} className="grid gap-3 border-b border-slate-800 p-4 last:border-b-0 md:grid-cols-[minmax(0,1fr)_180px_120px] md:items-center">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-medium text-slate-100">{session.deviceName}</p>
-                      {session.current ? <span className="rounded bg-cyan-400/10 px-2 py-0.5 text-xs font-medium text-cyan-200">Current</span> : null}
-                      <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">{session.status}</span>
-                    </div>
-                    <p className="mt-1 break-all text-xs text-slate-400">{session.userAgent}</p>
-                    <p className="mt-1 text-xs text-slate-500">IP {session.ipAddress}</p>
-                  </div>
-                  <div className="text-sm text-slate-300">
-                    <p>Last active {formatDateTime(session.lastSeenAt)}</p>
-                    <p className="mt-1 text-xs text-slate-500">Created {formatDateTime(session.createdAt)}</p>
-                  </div>
-                  <button
-                    className="rounded border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:border-red-500/60 hover:text-red-300 disabled:opacity-50"
-                    disabled={revokeSession.isPending || session.status !== "ACTIVE"}
-                    onClick={() => revokeSession.mutate(session.id)}
-                  >
-                    {session.current ? "Logout" : "Revoke"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {revokeSession.isError ? <p className="mt-3 text-sm text-red-300">Could not revoke session.</p> : null}
-          {revokeAll.isError ? <p className="mt-3 text-sm text-red-300">Could not logout all devices.</p> : null}
-        </div>
-      </section>
-
-      <PriceAlertsPanel />
+function Row({ label, children }: Readonly<{ label: string; children: ReactNode }>) {
+  return (
+    <div className="grid gap-1 border-b border-border/50 py-3 last:border-0 sm:grid-cols-[200px_minmax(0,1fr)] sm:gap-4">
+      <dt className="text-sm text-mist">{label}</dt>
+      <dd className="text-sm text-pearl">{children}</dd>
     </div>
   );
 }
 
-const CHART_INTERVALS = ["1m", "5m", "15m", "30m", "1H", "4H", "1D", "1W", "1M"];
+/* ---- Profile ------------------------------------------------------------- */
 
-function PreferencesPanel() {
-  const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: queryKeys.preferences, queryFn: heliumApi.preferences });
-  const [draft, setDraft] = useState<UserPreferencesBody | null>(null);
-  const [lastSaved, setLastSaved] = useState("");
-  const save = useMutation({
-    mutationFn: heliumApi.updatePreferences,
-    onSuccess: async (preferences) => {
-      const next = bodyFromPreferences(preferences);
-      setDraft(next);
-      setLastSaved(signature(next));
-      await queryClient.invalidateQueries({ queryKey: queryKeys.preferences });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.dashboardActivity });
-    }
-  });
-
-  useEffect(() => {
-    if (!query.data) return;
-    const next = bodyFromPreferences(query.data);
-    setDraft(next);
-    setLastSaved(signature(next));
-  }, [query.data]);
-
-  useEffect(() => {
-    if (!draft || !lastSaved) return;
-    const current = signature(draft);
-    if (current === lastSaved) return;
-    const timer = window.setTimeout(() => save.mutate(draft), 800);
-    return () => window.clearTimeout(timer);
-  }, [draft, lastSaved, save]);
-
-  const update = <K extends keyof UserPreferencesBody>(key: K, value: UserPreferencesBody[K]) => {
-    setDraft((current) => current ? { ...current, [key]: value } : current);
-  };
-  const updateNotification = (key: string, value: boolean) => {
-    setDraft((current) => current ? {
-      ...current,
-      notificationPreferences: { ...current.notificationPreferences, [key]: value }
-    } : current);
-  };
-  const updateOrderDefault = (key: string, value: string) => {
-    setDraft((current) => current ? {
-      ...current,
-      orderDefaults: { ...current.orderDefaults, [key]: value }
-    } : current);
-  };
-
+function ProfileSection({ profile }: Readonly<{ profile: SessionUser }>) {
+  const extraRoles = profile.roles.filter((role) => role !== "USER");
   return (
-    <section className="rounded border border-slate-800 bg-slate-900 p-4 lg:col-span-2" id="preferences">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold">Exchange Preferences</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Server-persisted defaults for trading, charts, notifications, and workspace behavior.</p>
-        </div>
-        <Badge tone={save.isPending ? "warning" : save.isError ? "danger" : "success"}>
-          {save.isPending ? "Saving" : save.isError ? "Save failed" : "Synced"}
-        </Badge>
-      </div>
-      {query.isLoading ? <div className="mt-4"><LoadingState label="Loading preferences" /></div> : null}
-      {query.isError ? <div className="mt-4"><ErrorState title="Could not load preferences" error={query.error} onRetry={() => void query.refetch()} /></div> : null}
-      {draft ? (
-        <div className="mt-4 grid gap-4 lg:grid-cols-3">
-          <div className="space-y-3 rounded-md border border-slate-800 bg-black/18 p-3">
-            <h3 className="text-sm font-semibold text-slate-100">Display</h3>
-            <Select label="Theme" value={draft.theme} onChange={(value) => update("theme", value)} options={["SYSTEM", "DARK", "LIGHT"]} />
-            <TextInput label="Timezone" value={draft.timezone} onChange={(value) => update("timezone", value)} />
-            <TextInput label="Language" value={draft.language} onChange={(value) => update("language", value)} />
-            <TextInput label="Fiat display" value={draft.preferredFiat} onChange={(value) => update("preferredFiat", value.toUpperCase())} />
-          </div>
-
-          <div className="space-y-3 rounded-md border border-slate-800 bg-black/18 p-3">
-            <h3 className="text-sm font-semibold text-slate-100">Trading Defaults</h3>
-            <TextInput label="Default market" value={draft.defaultMarket} onChange={(value) => update("defaultMarket", value.toUpperCase())} />
-            <Select label="Chart interval" value={draft.chartInterval} onChange={(value) => update("chartInterval", value)} options={CHART_INTERVALS} />
-            <Select label="Chart style" value={draft.chartStyle} onChange={(value) => update("chartStyle", value)} options={["CANDLES", "BARS", "LINE"]} />
-            <Select label="Order side" value={String(draft.orderDefaults.side ?? "BUY")} onChange={(value) => updateOrderDefault("side", value)} options={["BUY", "SELL"]} />
-            <Select label="Order type" value={String(draft.orderDefaults.type ?? "LIMIT")} onChange={(value) => updateOrderDefault("type", value)} options={["LIMIT", "MARKET"]} />
-          </div>
-
-          <div className="space-y-3 rounded-md border border-slate-800 bg-black/18 p-3">
-            <h3 className="text-sm font-semibold text-slate-100">Workspace & Notifications</h3>
-            <Select label="Sidebar layout" value={draft.sidebarLayout} onChange={(value) => update("sidebarLayout", value)} options={["EXPANDED", "COMPACT", "COLLAPSED"]} />
-            {["inApp", "email", "push", "orders", "trades", "security", "market"].map((key) => (
-              <label className="flex items-center justify-between gap-3 rounded-sm border border-slate-800 px-3 py-2 text-sm" key={key}>
-                <span className="capitalize text-slate-300">{key.replace(/([A-Z])/g, " $1")}</span>
-                <input
-                  checked={Boolean(draft.notificationPreferences[key])}
-                  onChange={(event) => updateNotification(key, event.target.checked)}
-                  type="checkbox"
-                />
-              </label>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {query.data?.updatedAt ? <p className="mt-3 text-xs text-muted-foreground">Last synced {formatDateTime(query.data.updatedAt)}</p> : null}
-      {save.isError ? <p className="mt-2 text-sm text-red-300">Preference update was rejected by the backend.</p> : null}
-    </section>
+    <div className="max-w-3xl space-y-5">
+      <SettingsCard title="Account">
+        <dl>
+          <Row label="Name">{profile.displayName || <span className="text-mist">Not set</span>}</Row>
+          <Row label="Email">
+            <span className="inline-flex flex-wrap items-center gap-2">
+              {profile.email}
+              <Badge tone={profile.emailVerified ? "success" : "warning"}>{profile.emailVerified ? "Verified" : "Not verified"}</Badge>
+            </span>
+          </Row>
+          <Row label="Account status">
+            <Badge tone={statusTone(profile.status)}>{humanize(profile.status)}</Badge>
+          </Row>
+          <Row label="Two-step verification">
+            {profile.mfaEnabled ? (
+              <Badge tone="success">On</Badge>
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <Badge tone="warning">Off</Badge>
+                <Link className="text-ion underline-offset-4 hover:underline" href="/settings?tab=security" scroll={false}>
+                  Turn it on
+                </Link>
+              </span>
+            )}
+          </Row>
+          {extraRoles.length ? <Row label="Roles">{extraRoles.map(humanize).join(", ")}</Row> : null}
+          <Row label="Member since">{new Date(profile.createdAt).toLocaleDateString(undefined, { dateStyle: "long" })}</Row>
+        </dl>
+      </SettingsCard>
+    </div>
   );
 }
 
-function bodyFromPreferences(preferences: { theme: string; timezone: string; language: string; preferredFiat: string; chartInterval: string; chartStyle: string; defaultMarket: string; sidebarLayout: string; workspaceLayout: Record<string, unknown>; orderDefaults: Record<string, unknown>; notificationPreferences: Record<string, unknown> }): UserPreferencesBody {
+/* ---- Security ------------------------------------------------------------ */
+
+function SecuritySection({ profile }: Readonly<{ profile: SessionUser }>) {
+  const queryClient = useQueryClient();
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [mfaMode, setMfaMode] = useState<"idle" | "enable" | "disable">("idle");
+  const refreshSession = () => void queryClient.invalidateQueries({ queryKey: queryKeys.session });
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <SettingsCard
+        actions={
+          <Button onClick={() => setChangingPassword((value) => !value)} size="sm" variant={changingPassword ? "ghost" : "secondary"}>
+            {changingPassword ? "Cancel" : "Change password"}
+          </Button>
+        }
+        description="Use at least 12 characters. A long passphrase is easier to remember than a complex short one."
+        title="Password"
+      >
+        {changingPassword ? <ChangePasswordForm onSuccess={() => setChangingPassword(false)} /> : null}
+      </SettingsCard>
+
+      <SettingsCard
+        actions={
+          mfaMode === "idle" ? (
+            profile.mfaEnabled ? (
+              <Button onClick={() => setMfaMode("disable")} size="sm" variant="ghost">
+                Turn off
+              </Button>
+            ) : (
+              <Button onClick={() => setMfaMode("enable")} size="sm">
+                Turn on
+              </Button>
+            )
+          ) : (
+            <Button onClick={() => setMfaMode("idle")} size="sm" variant="ghost">
+              Cancel
+            </Button>
+          )
+        }
+        description={
+          profile.mfaEnabled
+            ? "On. Signing in and withdrawing ask for a code from your authenticator app."
+            : "Off. Withdrawals need it, and it stops someone with your password from signing in."
+        }
+        title="Two-step verification"
+      >
+        {mfaMode === "enable" ? (
+          <TotpSetupForm onSuccess={refreshSession} />
+        ) : mfaMode === "disable" ? (
+          <div className="space-y-4">
+            <Notice tone="warning">Without it, anyone with your password can sign in, and you won&apos;t be able to withdraw.</Notice>
+            <TotpDisableForm
+              onSuccess={() => {
+                setMfaMode("idle");
+                refreshSession();
+              }}
+            />
+          </div>
+        ) : null}
+      </SettingsCard>
+
+      {profile.mfaEnabled ? <BackupCodesCard /> : null}
+      <SessionsCard />
+    </div>
+  );
+}
+
+function BackupCodesCard() {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const regenerate = useMutation({
+    mutationFn: () => heliumApi.regenerateBackupCodes(code),
+    onSuccess: (response) => {
+      setCodes(response.codes);
+      setCode("");
+      setOpen(false);
+    }
+  });
+  return (
+    <SettingsCard
+      actions={
+        !open && !codes ? (
+          <Button onClick={() => setOpen(true)} size="sm" variant="secondary">
+            Make new codes
+          </Button>
+        ) : null
+      }
+      description="One-time codes for signing in if you lose your phone. Making new codes cancels the old ones."
+      title="Backup codes"
+    >
+      {codes ? (
+        <div className="space-y-3">
+          <BackupCodesList codes={codes} />
+          <Button onClick={() => setCodes(null)} size="sm" variant="ghost">
+            I&apos;ve saved them
+          </Button>
+        </div>
+      ) : open ? (
+        <form
+          className="max-w-md space-y-3"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (/^\d{6}$/.test(code)) regenerate.mutate();
+          }}
+        >
+          <Field hint="Enter a current code from your authenticator app." htmlFor="backup-totp" label="Authentication code">
+            <Input
+              autoComplete="one-time-code"
+              autoFocus
+              className="num max-w-48 tracking-[0.3em]"
+              id="backup-totp"
+              inputMode="numeric"
+              maxLength={6}
+              onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+              placeholder="000000"
+              value={code}
+            />
+          </Field>
+          {regenerate.isError ? <Notice tone="danger">{errorMessage(regenerate.error)}</Notice> : null}
+          <div className="flex gap-2">
+            <Button disabled={regenerate.isPending || code.length !== 6} type="submit">
+              {regenerate.isPending ? "Making codes…" : "Make new codes"}
+            </Button>
+            <Button onClick={() => setOpen(false)} variant="ghost">
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </SettingsCard>
+  );
+}
+
+function deviceIcon(session: AuthSession) {
+  return /mobile|iphone|android/i.test(`${session.deviceName} ${session.userAgent}`) ? Smartphone : Laptop;
+}
+
+function SessionsCard() {
+  const queryClient = useQueryClient();
+  const endSession = useAuthStore((state) => state.endSession);
+  const sessions = useQuery({ queryKey: queryKeys.authSessions, queryFn: heliumApi.sessions });
+  const [confirmAll, setConfirmAll] = useState(false);
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: queryKeys.authSessions });
+  const revoke = useMutation({
+    mutationFn: heliumApi.revokeSession,
+    onSuccess: (_, sessionId) => {
+      if (sessions.data?.find((session) => session.id === sessionId)?.current) {
+        endSession();
+        return;
+      }
+      toast("Device signed out", "success");
+      refresh();
+    },
+    onError: (error) => toast(errorMessage(error), "danger")
+  });
+  const revokeAll = useMutation({
+    mutationFn: heliumApi.revokeAllSessions,
+    onSuccess: () => {
+      setConfirmAll(false);
+      endSession();
+    }
+  });
+  const active = (sessions.data ?? [])
+    .filter((session) => session.status === "ACTIVE")
+    .sort((left, right) => Number(right.current) - Number(left.current) || Date.parse(right.lastSeenAt) - Date.parse(left.lastSeenAt));
+
+  return (
+    <Card>
+      <CardHeader
+        actions={
+          active.length > 1 ? (
+            <Button onClick={() => setConfirmAll(true)} size="sm" variant="ghost">
+              Sign out everywhere
+            </Button>
+          ) : null
+        }
+      >
+        <CardTitle>Signed-in devices</CardTitle>
+        <CardDescription>If you don&apos;t recognise a device, sign it out and change your password.</CardDescription>
+      </CardHeader>
+      {sessions.isLoading ? (
+        <LoadingState className="border-0 bg-transparent shadow-none" label="Loading devices" rows={2} />
+      ) : sessions.isError ? (
+        <div className="p-4">
+          <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} title="Your devices didn't load" />
+        </div>
+      ) : (
+        <ul className="divide-y divide-border/50">
+          {active.map((session) => {
+            const Icon = deviceIcon(session);
+            return (
+              <li className="flex items-center gap-3 px-4 py-3.5" key={session.id}>
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-white/[0.03] text-mist">
+                  <Icon aria-hidden className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-pearl">
+                    {session.deviceName || session.browser || "Unknown device"}
+                    {session.current ? <Badge tone="info">This device</Badge> : null}
+                  </p>
+                  <p className="num mt-0.5 truncate text-xs text-mist">
+                    {session.ipAddress} · Active {shortDate(session.lastSeenAt)}
+                  </p>
+                </div>
+                <Button disabled={revoke.isPending} onClick={() => revoke.mutate(session.id)} size="sm" variant="ghost">
+                  Sign out
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Dialog
+        description="Every device, including this one, is signed out. You'll need your password and authenticator code to sign back in."
+        footer={
+          <>
+            <Button onClick={() => setConfirmAll(false)} variant="ghost">
+              Cancel
+            </Button>
+            <Button disabled={revokeAll.isPending} onClick={() => revokeAll.mutate()} variant="danger">
+              {revokeAll.isPending ? "Signing out…" : "Sign out everywhere"}
+            </Button>
+          </>
+        }
+        onClose={() => setConfirmAll(false)}
+        open={confirmAll}
+        size="sm"
+        title="Sign out of every device?"
+      >
+        {revokeAll.isError ? <Notice tone="danger">{errorMessage(revokeAll.error)}</Notice> : null}
+      </Dialog>
+    </Card>
+  );
+}
+
+/* ---- Preferences --------------------------------------------------------- */
+
+function bodyFrom(preferences: UserPreferences): UserPreferencesBody {
   return {
     theme: preferences.theme,
     timezone: preferences.timezone,
@@ -304,177 +384,181 @@ function bodyFromPreferences(preferences: { theme: string; timezone: string; lan
   };
 }
 
-function signature(value: UserPreferencesBody) {
-  return JSON.stringify(value);
-}
-
-function TextInput({ label, value, onChange }: Readonly<{ label: string; value: string; onChange: (value: string) => void }>) {
-  return (
-    <label className="block text-sm text-slate-300">
-      {label}
-      <input
-        className="mt-1 h-10 w-full rounded-md border border-slate-700 bg-black/20 px-3 text-sm text-slate-100"
-        onChange={(event) => onChange(event.target.value)}
-        value={value}
-      />
-    </label>
-  );
-}
-
-function Select({ label, value, options, onChange }: Readonly<{ label: string; value: string; options: string[]; onChange: (value: string) => void }>) {
-  return (
-    <label className="block text-sm text-slate-300">
-      {label}
-      <select
-        className="mt-1 h-10 w-full rounded-md border border-slate-700 bg-black/20 px-3 text-sm text-slate-100"
-        onChange={(event) => onChange(event.target.value)}
-        value={value}
-      >
-        {options.map((option) => <option key={option} value={option}>{option}</option>)}
-      </select>
-    </label>
-  );
-}
-
-const ALERT_CONDITIONS: { value: PriceAlertCondition; label: string }[] = [
-  { value: "PRICE_ABOVE", label: "Price >" },
-  { value: "PRICE_BELOW", label: "Price <" },
-  { value: "CROSSES_ABOVE", label: "Crosses above" },
-  { value: "CROSSES_BELOW", label: "Crosses below" },
-  { value: "CHANGE_PERCENT_ABOVE", label: "24h change exceeds %" },
-  { value: "VOLUME_ABOVE", label: "Volume exceeds" }
+const NOTIFY_CHANNELS = [
+  { key: "inApp", label: "In the app", detail: "The bell in the top bar" },
+  { key: "email", label: "Email", detail: "Sent to your account email" }
+];
+const NOTIFY_TOPICS = [
+  { key: "orders", label: "Orders", detail: "Placed, cancelled or expired" },
+  { key: "trades", label: "Fills", detail: "When an order fills" },
+  { key: "security", label: "Security", detail: "New sign-ins and account changes" },
+  { key: "market", label: "Price alerts", detail: "When an alert you set fires" }
 ];
 
-function PriceAlertsPanel() {
+function PreferencesSection() {
   const queryClient = useQueryClient();
-  const alerts = useQuery({ queryKey: queryKeys.priceAlerts, queryFn: heliumApi.priceAlerts });
-  const [marketSymbol, setMarketSymbol] = useState("BTCUSDT");
-  const [conditionType, setConditionType] = useState<PriceAlertCondition>("PRICE_ABOVE");
-  const [threshold, setThreshold] = useState("");
-  const [repeating, setRepeating] = useState(false);
-  const create = useMutation({
-    mutationFn: heliumApi.createPriceAlert,
-    onSuccess: async () => {
-      setThreshold("");
-      await queryClient.invalidateQueries({ queryKey: queryKeys.priceAlerts });
+  const markets = useMarkets();
+  const query = useQuery({ queryKey: queryKeys.preferences, queryFn: heliumApi.preferences });
+  const [draft, setDraft] = useState<UserPreferencesBody | null>(null);
+  const saved = useRef("");
+  const save = useMutation({
+    mutationFn: heliumApi.updatePreferences,
+    onSuccess: (preferences) => {
+      saved.current = JSON.stringify(bodyFrom(preferences));
+      queryClient.setQueryData(queryKeys.preferences, preferences);
     }
   });
-  const enable = useMutation({
-    mutationFn: heliumApi.enablePriceAlert,
-    onSuccess: async () => queryClient.invalidateQueries({ queryKey: queryKeys.priceAlerts })
-  });
-  const disable = useMutation({
-    mutationFn: heliumApi.disablePriceAlert,
-    onSuccess: async () => queryClient.invalidateQueries({ queryKey: queryKeys.priceAlerts })
-  });
-  const remove = useMutation({
-    mutationFn: heliumApi.deletePriceAlert,
-    onSuccess: async () => queryClient.invalidateQueries({ queryKey: queryKeys.priceAlerts })
-  });
 
-  const submit = () => {
-    create.mutate({
-      marketSymbol,
-      conditionType,
-      threshold,
-      repeating,
-      enabled: true,
-      deliveryInApp: true,
-      deliveryEmail: false,
-      deliveryPush: false
-    });
-  };
+  useEffect(() => {
+    if (!query.data || draft) return;
+    const body = bodyFrom(query.data);
+    saved.current = JSON.stringify(body);
+    setDraft(body);
+  }, [query.data, draft]);
+
+  // Save shortly after the last change, so a burst of edits is one request.
+  const { mutate } = save;
+  useEffect(() => {
+    if (!draft) return;
+    if (JSON.stringify(draft) === saved.current) return;
+    const timer = window.setTimeout(() => mutate(draft), 600);
+    return () => window.clearTimeout(timer);
+  }, [draft, mutate]);
+
+  if (query.isLoading || (!draft && !query.isError)) return <LoadingState label="Loading preferences" rows={4} />;
+  if (query.isError || !draft) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Your preferences didn't load" />;
+
+  const set = <K extends keyof UserPreferencesBody>(key: K, value: UserPreferencesBody[K]) => setDraft((current) => (current ? { ...current, [key]: value } : current));
+  const setOrderDefault = (key: string, value: string) => setDraft((current) => (current ? { ...current, orderDefaults: { ...current.orderDefaults, [key]: value } } : current));
+  const setNotify = (key: string, value: boolean) =>
+    setDraft((current) => (current ? { ...current, notificationPreferences: { ...current.notificationPreferences, [key]: value } } : current));
+  const dirty = JSON.stringify(draft) !== saved.current;
+  const status = save.isPending || dirty ? "Saving…" : save.isError ? "Not saved" : "Saved";
 
   return (
-    <section className="rounded border border-slate-800 bg-slate-900 p-4 lg:col-span-2" id="price-alerts">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold">Price Alerts</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Alerts are evaluated server-side against live market data and delivered through notifications.</p>
+    <div className="max-w-3xl space-y-5">
+      <p aria-live="polite" className="flex items-center gap-2 text-xs text-mist">
+        <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${save.isError ? "bg-sell" : save.isPending || dirty ? "bg-warning" : "bg-buy"}`} />
+        {status === "Saved" ? "Changes save automatically." : status}
+      </p>
+      {save.isError ? (
+        <Notice title="Your last change wasn't saved" tone="danger">
+          {errorMessage(save.error)}{" "}
+          <button className="font-medium text-ion hover:underline" onClick={() => mutate(draft)} type="button">
+            Try again
+          </button>
+        </Notice>
+      ) : null}
+
+      <SettingsCard description="Where the trade screen opens and how it looks." title="Trading">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field htmlFor="pref-market" label="Market to open">
+            <Select
+              id="pref-market"
+              label="Market to open"
+              onValueChange={(value) => set("defaultMarket", value)}
+              options={(markets.data ?? [{ symbol: draft.defaultMarket, baseAsset: "", quoteAsset: "" }]).map((market) => ({
+                value: market.symbol,
+                label: pairLabel(market.symbol, market.baseAsset ? market : null)
+              }))}
+              value={draft.defaultMarket}
+            />
+          </Field>
+          <Field htmlFor="pref-interval" label="Chart timeframe">
+            <Select
+              id="pref-interval"
+              label="Chart timeframe"
+              onValueChange={(value) => set("chartInterval", value)}
+              options={TIMEFRAMES.map((item) => ({ value: item.label, label: item.label }))}
+              value={TIMEFRAMES.find((item) => item.label === draft.chartInterval || item.api === draft.chartInterval)?.label ?? "15m"}
+            />
+          </Field>
+          <Field label="Chart style">
+            <SegmentedControl
+              className="w-full"
+              label="Chart style"
+              onChange={(value) => set("chartStyle", value)}
+              options={[
+                { value: "CANDLES", label: "Candles" },
+                { value: "BARS", label: "Bars" },
+                { value: "LINE", label: "Line" }
+              ]}
+              value={String(draft.chartStyle || "CANDLES")}
+            />
+          </Field>
+          <Field label="Order type">
+            <SegmentedControl
+              className="w-full"
+              label="Default order type"
+              onChange={(value) => setOrderDefault("type", value)}
+              options={[
+                { value: "LIMIT", label: "Limit" },
+                { value: "MARKET", label: "Market" },
+                { value: "STOP_LIMIT", label: "Stop" }
+              ]}
+              value={String(draft.orderDefaults.type ?? "LIMIT")}
+            />
+          </Field>
+          <Field label="Order side">
+            <SegmentedControl
+              className="w-full"
+              label="Default order side"
+              onChange={(value) => setOrderDefault("side", value)}
+              options={[
+                { value: "BUY", label: "Buy", tone: "buy" },
+                { value: "SELL", label: "Sell", tone: "sell" }
+              ]}
+              value={String(draft.orderDefaults.side ?? "BUY")}
+            />
+          </Field>
         </div>
-        <Badge tone="info">Server-side</Badge>
-      </div>
-      <div className="mt-4 grid gap-3 md:grid-cols-[160px_220px_160px_120px_auto] md:items-end">
-        <label className="text-sm">
-          Market
-          <input className="mt-1 h-10 w-full rounded-md border border-slate-700 bg-black/20 px-3 font-mono text-sm" value={marketSymbol} onChange={(event) => setMarketSymbol(event.target.value.toUpperCase())} />
-        </label>
-        <label className="text-sm">
-          Condition
-          <select className="mt-1 h-10 w-full rounded-md border border-slate-700 bg-black/20 px-3 text-sm" value={conditionType} onChange={(event) => setConditionType(event.target.value as PriceAlertCondition)}>
-            {ALERT_CONDITIONS.map((condition) => <option key={condition.value} value={condition.value}>{condition.label}</option>)}
-          </select>
-        </label>
-        <label className="text-sm">
-          Threshold
-          <input className="mt-1 h-10 w-full rounded-md border border-slate-700 bg-black/20 px-3 font-mono text-sm" inputMode="decimal" value={threshold} onChange={(event) => setThreshold(event.target.value)} />
-        </label>
-        <label className="flex h-10 items-center gap-2 text-sm">
-          <input checked={repeating} onChange={(event) => setRepeating(event.target.checked)} type="checkbox" />
-          Repeating
-        </label>
-        <Button disabled={create.isPending || !marketSymbol || !Number(threshold)} onClick={submit} type="button">Create alert</Button>
-      </div>
-      {create.isError ? <p className="mt-3 text-sm text-red-300">Could not create alert.</p> : null}
-      <div className="mt-4">
-        {alerts.isLoading ? <LoadingState label="Loading price alerts" /> : null}
-        {alerts.isError ? <ErrorState title="Could not load price alerts" error={alerts.error} onRetry={() => void alerts.refetch()} /> : null}
-        {alerts.data?.length ? (
-          <div className="overflow-hidden rounded border border-slate-800">
-            {alerts.data.map((alert) => (
-              <div className="grid gap-3 border-b border-slate-800 p-4 last:border-b-0 lg:grid-cols-[1fr_180px_190px] lg:items-center" key={alert.id}>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-semibold text-slate-100">{alert.marketSymbol}</p>
-                    <Badge tone={alert.enabled ? "success" : "neutral"}>{alert.enabled ? "Enabled" : "Disabled"}</Badge>
-                    {alert.repeating ? <Badge tone="info">Repeating</Badge> : null}
-                  </div>
-                  <p className="mt-1 text-sm text-slate-300">{humanAlert(alert.conditionType)} {formatAmount(alert.threshold)}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Last price {formatAmount(alert.lastEvaluatedPrice)} · Triggered {alert.triggeredAt ? formatDateTime(alert.triggeredAt) : "never"}
-                  </p>
-                </div>
-                <div className="text-sm text-slate-300">
-                  <p>Created {formatDateTime(alert.createdAt)}</p>
-                  <p className="mt-1 text-xs text-slate-500">Delivery: in-app</p>
-                </div>
-                <div className="flex flex-wrap gap-2 lg:justify-end">
-                  <Button
-                    disabled={enable.isPending || disable.isPending}
-                    onClick={() => (alert.enabled ? disable.mutate(alert.id) : enable.mutate(alert.id))}
-                    size="sm"
-                    type="button"
-                    variant="secondary"
-                  >
-                    {alert.enabled ? "Disable" : "Enable"}
-                  </Button>
-                  <Button disabled={remove.isPending} onClick={() => remove.mutate(alert.id)} size="sm" type="button" variant="ghost">Delete</Button>
-                </div>
-              </div>
+      </SettingsCard>
+
+      <SettingsCard description="Used for dates, times and estimated values." title="Region">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field hint="For example Europe/London or Asia/Kolkata" htmlFor="pref-timezone" label="Time zone">
+            <Input id="pref-timezone" onChange={(event) => set("timezone", event.target.value)} value={draft.timezone} />
+          </Field>
+          <Field htmlFor="pref-fiat" label="Show values in">
+            <Select
+              id="pref-fiat"
+              label="Show values in"
+              onValueChange={(value) => set("preferredFiat", value)}
+              options={["USD", "EUR", "GBP", "INR", "JPY"].map((code) => ({ value: code, label: code }))}
+              value={draft.preferredFiat || "USD"}
+            />
+          </Field>
+        </div>
+      </SettingsCard>
+
+      <SettingsCard description="Choose where notifications reach you and what they cover." title="Notifications">
+        <div className="grid gap-6 sm:grid-cols-2">
+          <fieldset className="space-y-4">
+            <legend className="mb-3 text-xs font-medium text-mist">Where</legend>
+            {NOTIFY_CHANNELS.map((item) => (
+              <Switch
+                checked={Boolean(draft.notificationPreferences[item.key] ?? true)}
+                description={item.detail}
+                key={item.key}
+                label={item.label}
+                onCheckedChange={(value) => setNotify(item.key, value)}
+              />
             ))}
-          </div>
-        ) : null}
-      </div>
-    </section>
-  );
-}
-
-function humanAlert(value: string) {
-  return ALERT_CONDITIONS.find((condition) => condition.value === value)?.label ?? value;
-}
-
-function Row({ label, value }: Readonly<{ label: string; value: string }>) {
-  return (
-    <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-3">
-      <dt className="text-slate-400">{label}</dt>
-      <dd className="font-medium text-slate-100">{value}</dd>
+          </fieldset>
+          <fieldset className="space-y-4">
+            <legend className="mb-3 text-xs font-medium text-mist">About</legend>
+            {NOTIFY_TOPICS.map((item) => (
+              <Switch
+                checked={Boolean(draft.notificationPreferences[item.key] ?? true)}
+                description={item.detail}
+                key={item.key}
+                label={item.label}
+                onCheckedChange={(value) => setNotify(item.key, value)}
+              />
+            ))}
+          </fieldset>
+        </div>
+      </SettingsCard>
     </div>
   );
-}
-
-function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short"
-  }).format(new Date(value));
 }

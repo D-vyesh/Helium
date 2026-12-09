@@ -1,5 +1,12 @@
 import type { Config } from "tailwindcss";
 
+/**
+ * Spectral Glass design tokens.
+ * Colours are HSL triplets defined in app/globals.css so opacity modifiers
+ * (e.g. `bg-buy/15`) work everywhere.
+ */
+const token = (name: string) => `hsl(var(--${name}) / <alpha-value>)`;
+
 const config: Config = {
   darkMode: ["class"],
   content: [
@@ -11,33 +18,49 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        background: "hsl(var(--background))",
-        foreground: "hsl(var(--foreground))",
-        muted: "hsl(var(--muted))",
-        "muted-foreground": "hsl(var(--muted-foreground))",
-        border: "hsl(var(--border))",
-        input: "hsl(var(--input))",
-        ring: "hsl(var(--ring))",
-        card: "hsl(var(--card))",
-        "card-foreground": "hsl(var(--card-foreground))",
-        primary: "hsl(var(--primary))",
-        "primary-foreground": "hsl(var(--primary-foreground))",
-        accent: "hsl(var(--accent))",
-        "accent-foreground": "hsl(var(--accent-foreground))",
-        success: "hsl(var(--success))",
-        danger: "hsl(var(--danger))",
-        warning: "hsl(var(--warning))"
+        background: token("background"),
+        foreground: token("foreground"),
+        muted: token("muted"),
+        "muted-foreground": token("muted-foreground"),
+        border: token("border"),
+        input: token("input"),
+        ring: token("ring"),
+        card: token("card"),
+        "card-foreground": token("card-foreground"),
+        primary: token("primary"),
+        "primary-foreground": token("primary-foreground"),
+        accent: token("accent"),
+        "accent-foreground": token("accent-foreground"),
+        success: token("success"),
+        danger: token("danger"),
+        warning: token("warning"),
+        pearl: token("pearl"),
+        mist: token("mist"),
+        ion: token("ion"),
+        buy: token("buy"),
+        sell: token("sell"),
+        canvas: token("canvas"),
+        he: {
+          447: "#5A4BFF",
+          471: "#3D8BFF",
+          492: "#36D6E7",
+          501: "#5BF0A1",
+          587: "#F7C948",
+          667: "#FF5B5B",
+          706: "#A3123A"
+        }
       },
       fontFamily: {
-        sans: ["var(--font-sans)", "Inter", "ui-sans-serif", "system-ui", "sans-serif"],
-        mono: ["var(--font-mono)", "SFMono-Regular", "ui-monospace", "Menlo", "monospace"]
+        sans: ["var(--font-sans)", "ui-sans-serif", "system-ui", "sans-serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "Menlo", "monospace"]
       },
       fontSize: {
-        "display-lg": ["3.5rem", { lineHeight: "1", fontWeight: "650" }],
-        "display-md": ["2.5rem", { lineHeight: "1.08", fontWeight: "650" }],
-        "title-lg": ["1.5rem", { lineHeight: "1.25", fontWeight: "620" }],
-        "body-sm": ["0.875rem", { lineHeight: "1.55" }],
-        micro: ["0.6875rem", { lineHeight: "1.35", letterSpacing: "0" }]
+        micro: ["0.75rem", { lineHeight: "1.35" }],
+        "body-sm": ["0.8125rem", { lineHeight: "1.5" }],
+        "title-lg": ["1.25rem", { lineHeight: "1.3", fontWeight: "600", letterSpacing: "-0.01em" }],
+        "display-md": ["2rem", { lineHeight: "1.12", fontWeight: "600", letterSpacing: "-0.02em" }],
+        "display-lg": ["2.75rem", { lineHeight: "1.05", fontWeight: "600", letterSpacing: "-0.028em" }],
+        "display-xl": ["3.75rem", { lineHeight: "1.02", fontWeight: "600", letterSpacing: "-0.035em" }]
       },
       spacing: {
         18: "4.5rem",
@@ -45,46 +68,61 @@ const config: Config = {
         30: "7.5rem"
       },
       borderRadius: {
-        xl: "var(--radius-xl)",
-        lg: "var(--radius-lg)",
-        md: "var(--radius-md)",
-        sm: "var(--radius-sm)"
+        // Radius follows hierarchy: shell > panel > control > inner element.
+        shell: "var(--radius-shell)",
+        xl: "var(--radius-shell)",
+        lg: "var(--radius-panel)",
+        md: "var(--radius-control)",
+        sm: "var(--radius-inner)"
       },
       boxShadow: {
-        glow: "0 0 0 1px hsl(var(--border) / 0.75), 0 24px 80px hsl(220 70% 2% / 0.55)",
-        "glow-cyan": "0 0 0 1px hsl(190 95% 58% / 0.22), 0 18px 70px hsl(190 95% 35% / 0.16)"
+        panel: "inset 0 1px 0 rgb(255 255 255 / 0.08), 0 1px 0 rgb(0 0 0 / 0.35), 0 16px 40px -20px rgb(0 0 0 / 0.7)",
+        lift: "inset 0 1px 0 rgb(255 255 255 / 0.14), 0 24px 64px -24px rgb(0 0 0 / 0.85)",
+        pearl: "inset 0 1px 0 rgb(255 255 255 / 0.9), inset 0 -1px 0 rgb(15 23 42 / 0.25), 0 1px 2px rgb(0 0 0 / 0.4)"
       },
       keyframes: {
-        "aurora-drift": {
-          "0%, 100%": { transform: "translate3d(-8%, -4%, 0) scale(1)" },
-          "50%": { transform: "translate3d(8%, 4%, 0) scale(1.08)" }
+        "fade-in": {
+          "0%": { opacity: "0" },
+          "100%": { opacity: "1" }
         },
-        "fade-up": {
-          "0%": { opacity: "0", transform: "translateY(10px)" },
-          "100%": { opacity: "1", transform: "translateY(0)" }
+        "sheet-up": {
+          "0%": { transform: "translateY(16px)", opacity: "0" },
+          "100%": { transform: "translateY(0)", opacity: "1" }
+        },
+        "sheet-left": {
+          "0%": { transform: "translateX(-16px)", opacity: "0" },
+          "100%": { transform: "translateX(0)", opacity: "1" }
+        },
+        "scale-in": {
+          "0%": { transform: "scale(0.97)", opacity: "0" },
+          "100%": { transform: "scale(1)", opacity: "1" }
         },
         shimmer: {
           "0%": { backgroundPosition: "-200% 0" },
           "100%": { backgroundPosition: "200% 0" }
         },
-        ticker: {
-          "0%": { transform: "translateX(0)" },
-          "100%": { transform: "translateX(-50%)" }
+        "line-in": {
+          "0%": { transform: "scaleY(0)", opacity: "0" },
+          "100%": { transform: "scaleY(1)", opacity: "1" }
         },
-        pulseGlow: {
-          "0%, 100%": { boxShadow: "0 0 0 0 hsl(var(--primary) / 0)" },
-          "50%": { boxShadow: "0 0 0 4px hsl(var(--primary) / 0.14)" }
+        "tick-up": {
+          "0%": { color: "hsl(var(--buy))" },
+          "100%": { color: "inherit" }
+        },
+        "tick-down": {
+          "0%": { color: "hsl(var(--sell))" },
+          "100%": { color: "inherit" }
         }
       },
       animation: {
-        "aurora-drift": "aurora-drift 18s ease-in-out infinite",
-        "fade-up": "fade-up 420ms ease-out both",
+        "fade-in": "fade-in 160ms ease-out both",
+        "sheet-up": "sheet-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
+        "sheet-left": "sheet-left 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
+        "scale-in": "scale-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
         shimmer: "shimmer 1.8s linear infinite",
-        ticker: "ticker 34s linear infinite",
-        "pulse-glow": "pulseGlow 1.8s ease-in-out infinite"
-      },
-      backdropBlur: {
-        xs: "2px"
+        "line-in": "line-in 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
+        "tick-up": "tick-up 900ms ease-out",
+        "tick-down": "tick-down 900ms ease-out"
       }
     }
   },

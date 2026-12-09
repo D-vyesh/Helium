@@ -1,6 +1,10 @@
 import { request } from "./http";
 import { getAuthTokens } from "@/features/auth/token-store";
 import type {
+  ApiKeyView,
+  CreateApiKeyBody,
+  CreatedApiKey,
+  WithdrawalAuthorizationView,
   AdminAuditRecord,
   AdminMarketControl,
   AuthSession,
@@ -120,6 +124,27 @@ export const heliumApi = {
   withdrawals: () => request<WithdrawalRecord[]>(`${prefix}/wallet/withdrawals`),
   requestWithdrawal: (body: WithdrawalRequestBody) =>
     request<WithdrawalView>(`${prefix}/wallet/withdrawals`, { method: "POST", body }),
+  confirmWithdrawalEmail: (withdrawalId: string, token: string) =>
+    request<WithdrawalAuthorizationView>(`${prefix}/wallet/withdrawals/${encodeURIComponent(withdrawalId)}/authorization/email`, {
+      method: "POST",
+      body: { token }
+    }),
+  resendWithdrawalEmail: (withdrawalId: string) =>
+    request<WithdrawalAuthorizationView>(`${prefix}/wallet/withdrawals/${encodeURIComponent(withdrawalId)}/authorization/email/resend`, {
+      method: "POST",
+      body: {}
+    }),
+  confirmWithdrawalMfa: (withdrawalId: string, totpCode: string) =>
+    request<WithdrawalAuthorizationView>(`${prefix}/wallet/withdrawals/${encodeURIComponent(withdrawalId)}/authorization/mfa`, {
+      method: "POST",
+      body: { totpCode }
+    }),
+
+  // ---- API keys ----
+  apiKeys: () => request<ApiKeyView[]>(`${prefix}/api-keys`),
+  createApiKey: (body: CreateApiKeyBody) => request<CreatedApiKey>(`${prefix}/api-keys`, { method: "POST", body }),
+  rotateApiKey: (keyId: string) => request<CreatedApiKey>(`${prefix}/api-keys/${encodeURIComponent(keyId)}/rotate`, { method: "POST", body: {} }),
+  revokeApiKey: (keyId: string) => request<{ revoked: boolean }>(`${prefix}/api-keys/${encodeURIComponent(keyId)}`, { method: "DELETE" }),
 
   // ---- Market data (public) ----
   markets: () => request<MarketView[]>(`${prefix}/markets`, { anonymous: true }),
@@ -128,8 +153,11 @@ export const heliumApi = {
   marketStats: (symbol: string) => request<MarketStatsResponse>(`${prefix}/markets/${encodeURIComponent(symbol)}/stats`, { anonymous: true }),
   orderBook: (symbol: string) => request<OrderBookView>(`${prefix}/markets/${encodeURIComponent(symbol)}/orderbook`, { anonymous: true }),
   publicTrades: (symbol: string) => request<PublicTrade[]>(`${prefix}/markets/${encodeURIComponent(symbol)}/trades`, { anonymous: true }),
-  candles: (symbol: string, interval = "1m") =>
-    request<CandleResponse[]>(`${prefix}/markets/${encodeURIComponent(symbol)}/candles?interval=${encodeURIComponent(interval)}`, { anonymous: true }),
+  candles: (symbol: string, interval = "1m", limit?: number) => {
+    const params = new URLSearchParams({ interval });
+    if (limit) params.set("limit", String(limit));
+    return request<CandleResponse[]>(`${prefix}/markets/${encodeURIComponent(symbol)}/candles?${params.toString()}`, { anonymous: true });
+  },
   marketStreamStatus: () => request<MarketStreamStatus>(`${prefix}/markets/status`, { anonymous: true }),
 
   // ---- Dashboard ----

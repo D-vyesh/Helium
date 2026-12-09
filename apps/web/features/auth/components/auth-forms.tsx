@@ -1,16 +1,20 @@
 "use client";
 
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { FieldError } from "@/components/ui/state";
+import { Button, ButtonLink } from "@/components/ui/button";
+import { Field, Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
+import { PasswordInput } from "@/components/ui/password-input";
+import { toast } from "@/components/ui/toast";
 import { heliumApi } from "@/lib/api/client";
 import { errorMessage } from "@/lib/api/errors";
 import type { LoginResponse, MfaChallengeResponse } from "@/lib/api/types";
+import { safeNextPath } from "@/lib/auth/redirect";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
+import { Check, Copy, MailCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import type { z } from "zod";
 import {
@@ -38,11 +42,17 @@ type TotpCodeValues = z.infer<typeof totpCodeSchema>;
 type TotpChallengeValues = z.infer<typeof totpChallengeSchema>;
 type BackupCodeValues = z.infer<typeof backupCodeSchema>;
 
-const inputClassName =
-  "mt-1 h-10 w-full rounded-md border border-border bg-black/20 px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20";
+const linkClass = "font-medium text-ion hover:text-pearl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm";
+const PASSWORD_HINT = "At least 12 characters.";
+
+/* ------------------------------------------------------------------------ */
+/* Log in                                                                    */
+/* ------------------------------------------------------------------------ */
 
 export function LoginForm() {
   const router = useRouter();
+  const params = useSearchParams();
+  const next = safeNextPath(params.get("next"));
   const startSession = useAuthStore((state) => state.startSession);
   const [mfaSessionToken, setMfaSessionToken] = useState<string | null>(null);
   const form = useForm<LoginValues>({ resolver: zodResolver(loginSchema), defaultValues: { email: "", password: "" } });
@@ -54,116 +64,239 @@ export function LoginForm() {
         return;
       }
       startSession(response as LoginResponse);
-      router.push("/dashboard");
+      router.replace(next);
     }
   });
-  if (mfaSessionToken) return <TotpChallengeForm mfaSessionToken={mfaSessionToken} />;
+
+  if (mfaSessionToken) {
+    return <TotpChallengeForm mfaSessionToken={mfaSessionToken} next={next} onCancel={() => setMfaSessionToken(null)} />;
+  }
+
+  const errors = form.formState.errors;
   return (
-    <AuthPanel title="Sign In" footer={
-      <div className="space-y-1">
-        <Link href="/password-reset" className="block text-cyan-200 hover:text-cyan-100">Forgot password?</Link>
-        <p className="text-muted-foreground">New to HELIUM? <Link className="text-cyan-200 hover:text-cyan-100" href="/register">Create an account</Link></p>
-      </div>
-    }>
-      <form className="space-y-4" onSubmit={form.handleSubmit((values) => login.mutate(values))}>
-        <label className="block text-sm">Email<input className={inputClassName} type="email" autoComplete="email" {...form.register("email")} /><FieldError message={form.formState.errors.email?.message} /></label>
-        <label className="block text-sm">Password<input className={inputClassName} type="password" autoComplete="current-password" {...form.register("password")} /><FieldError message={form.formState.errors.password?.message} /></label>
-        {login.isError ? <p className="text-sm text-red-300">{errorMessage(login.error)}</p> : null}
-        <Button className="w-full" disabled={login.isPending} type="submit">{login.isPending ? "Signing in..." : "Sign in"}</Button>
+    <AuthPanel
+      footer={
+        <p>
+          New to Helium?{" "}
+          <Link className={linkClass} href="/signup">
+            Create an account
+          </Link>
+        </p>
+      }
+      title="Log in to Helium"
+    >
+      <form className="space-y-4" noValidate onSubmit={form.handleSubmit((values) => login.mutate(values))}>
+        <Field error={errors.email?.message} label="Email">
+          <Input aria-invalid={Boolean(errors.email)} autoComplete="email" autoFocus type="email" {...form.register("email")} />
+        </Field>
+        <Field
+          error={errors.password?.message}
+          label={
+            <span className="flex items-center justify-between">
+              Password
+              <Link className="text-xs font-normal text-mist hover:text-pearl" href="/password-reset">
+                Forgot password?
+              </Link>
+            </span>
+          }
+        >
+          <PasswordInput aria-invalid={Boolean(errors.password)} autoComplete="current-password" {...form.register("password")} />
+        </Field>
+        {login.isError ? <Notice tone="danger">{errorMessage(login.error)}</Notice> : null}
+        <Button className="w-full" disabled={login.isPending} size="lg" type="submit">
+          {login.isPending ? "Logging in…" : "Log in"}
+        </Button>
       </form>
     </AuthPanel>
   );
 }
 
-export function TotpChallengeForm({ mfaSessionToken }: { mfaSessionToken: string }) {
+export function TotpChallengeForm({
+  mfaSessionToken,
+  next = "/dashboard",
+  onCancel
+}: Readonly<{ mfaSessionToken: string; next?: string; onCancel?: () => void }>) {
   const router = useRouter();
   const startSession = useAuthStore((state) => state.startSession);
   const [useBackup, setUseBackup] = useState(false);
   const totpForm = useForm<TotpChallengeValues>({ resolver: zodResolver(totpChallengeSchema), defaultValues: { code: "" } });
   const backupForm = useForm<BackupCodeValues>({ resolver: zodResolver(backupCodeSchema), defaultValues: { backupCode: "" } });
-  const totpChallenge = useMutation({
-    mutationFn: (values: TotpChallengeValues) => heliumApi.totpChallenge(mfaSessionToken, values.code),
-    onSuccess: (response) => { startSession(response as LoginResponse); router.push("/dashboard"); }
-  });
-  const backupChallenge = useMutation({
-    mutationFn: (values: BackupCodeValues) => heliumApi.totpBackupCode(mfaSessionToken, values.backupCode),
-    onSuccess: (response) => { startSession(response as LoginResponse); router.push("/dashboard"); }
-  });
+  const finish = (response: unknown) => {
+    startSession(response as LoginResponse);
+    router.replace(next);
+  };
+  const totpChallenge = useMutation({ mutationFn: (values: TotpChallengeValues) => heliumApi.totpChallenge(mfaSessionToken, values.code), onSuccess: finish });
+  const backupChallenge = useMutation({ mutationFn: (values: BackupCodeValues) => heliumApi.totpBackupCode(mfaSessionToken, values.backupCode), onSuccess: finish });
+
   return (
-    <AuthPanel title="Two-Factor Authentication">
+    <AuthPanel
+      description={useBackup ? "Enter one of the backup codes you saved when you turned on two-step verification." : "Enter the 6-digit code from your authenticator app."}
+      footer={
+        onCancel ? (
+          <button className={linkClass} onClick={onCancel} type="button">
+            Use a different account
+          </button>
+        ) : null
+      }
+      title="Two-step verification"
+    >
       {!useBackup ? (
-        <form className="space-y-4" onSubmit={totpForm.handleSubmit((values) => totpChallenge.mutate(values))}>
-          <p className="text-sm text-muted-foreground">Enter the 6-digit code from your authenticator app.</p>
-          <label className="block text-sm">Authentication Code<input className={inputClassName} type="text" inputMode="numeric" maxLength={6} autoComplete="one-time-code" placeholder="000000" {...totpForm.register("code")} /><FieldError message={totpForm.formState.errors.code?.message} /></label>
-          {totpChallenge.isError ? <p className="text-sm text-red-300">{errorMessage(totpChallenge.error)}</p> : null}
-          <Button className="w-full" disabled={totpChallenge.isPending} type="submit">{totpChallenge.isPending ? "Verifying..." : "Verify"}</Button>
-          <button type="button" className="w-full text-sm text-cyan-200 hover:text-cyan-100" onClick={() => setUseBackup(true)}>Use a backup code instead</button>
+        <form className="space-y-4" noValidate onSubmit={totpForm.handleSubmit((values) => totpChallenge.mutate(values))}>
+          <Field error={totpForm.formState.errors.code?.message} label="Authentication code">
+            <Input
+              aria-invalid={Boolean(totpForm.formState.errors.code)}
+              autoComplete="one-time-code"
+              autoFocus
+              className="num h-12 text-center text-lg tracking-[0.4em]"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder="000000"
+              {...totpForm.register("code")}
+            />
+          </Field>
+          {totpChallenge.isError ? <Notice tone="danger">{errorMessage(totpChallenge.error)}</Notice> : null}
+          <Button className="w-full" disabled={totpChallenge.isPending} size="lg" type="submit">
+            {totpChallenge.isPending ? "Verifying…" : "Verify"}
+          </Button>
+          <button className={`${linkClass} w-full text-center text-sm`} onClick={() => setUseBackup(true)} type="button">
+            Use a backup code instead
+          </button>
         </form>
       ) : (
-        <form className="space-y-4" onSubmit={backupForm.handleSubmit((values) => backupChallenge.mutate(values))}>
-          <p className="text-sm text-muted-foreground">Enter one of your backup codes (format: XXXX-XXXX).</p>
-          <label className="block text-sm">Backup Code<input className={inputClassName} type="text" placeholder="XXXX-XXXX" {...backupForm.register("backupCode")} /><FieldError message={backupForm.formState.errors.backupCode?.message} /></label>
-          {backupChallenge.isError ? <p className="text-sm text-red-300">{errorMessage(backupChallenge.error)}</p> : null}
-          <Button className="w-full" disabled={backupChallenge.isPending} type="submit">{backupChallenge.isPending ? "Verifying..." : "Use Backup Code"}</Button>
-          <button type="button" className="w-full text-sm text-cyan-200 hover:text-cyan-100" onClick={() => setUseBackup(false)}>Use authenticator app instead</button>
+        <form className="space-y-4" noValidate onSubmit={backupForm.handleSubmit((values) => backupChallenge.mutate(values))}>
+          <Field error={backupForm.formState.errors.backupCode?.message} label="Backup code">
+            <Input
+              aria-invalid={Boolean(backupForm.formState.errors.backupCode)}
+              autoComplete="off"
+              autoFocus
+              className="font-mono uppercase tracking-wider"
+              placeholder="XXXX-XXXX"
+              {...backupForm.register("backupCode")}
+            />
+          </Field>
+          {backupChallenge.isError ? <Notice tone="danger">{errorMessage(backupChallenge.error)}</Notice> : null}
+          <Button className="w-full" disabled={backupChallenge.isPending} size="lg" type="submit">
+            {backupChallenge.isPending ? "Verifying…" : "Verify backup code"}
+          </Button>
+          <button className={`${linkClass} w-full text-center text-sm`} onClick={() => setUseBackup(false)} type="button">
+            Use your authenticator app instead
+          </button>
         </form>
       )}
     </AuthPanel>
   );
 }
 
+/* ------------------------------------------------------------------------ */
+/* Sign up                                                                   */
+/* ------------------------------------------------------------------------ */
+
 export function SignupForm() {
-  const [submitted, setSubmitted] = useState(false);
+  const [submittedEmail, setSubmittedEmail] = useState<string | null>(null);
   const form = useForm<SignupValues>({ resolver: zodResolver(signupSchema), defaultValues: { email: "", password: "", confirmPassword: "" } });
-  const signup = useMutation({ mutationFn: heliumApi.signup, onSuccess: () => setSubmitted(true) });
-  if (submitted) {
+  const signup = useMutation({ mutationFn: heliumApi.signup, onSuccess: (_data, values) => setSubmittedEmail(values.email) });
+  const resend = useMutation({
+    mutationFn: (email: string) => heliumApi.resendVerification(email),
+    onSuccess: () => toast("Verification email sent again", "success")
+  });
+
+  if (submittedEmail) {
     return (
-      <AuthPanel title="Check Your Email">
-        <div className="space-y-4">
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4"><p className="text-sm text-emerald-300">Account created! We have sent a verification link to your email address.</p></div>
-          <p className="text-sm text-muted-foreground">Click the link in the email to activate your account.</p>
-          <p className="text-sm text-muted-foreground">Already verified? <Link className="text-cyan-200 hover:text-cyan-100" href="/login">Sign in</Link></p>
+      <AuthPanel
+        description={
+          <>
+            We sent a verification link to <span className="font-medium text-pearl">{submittedEmail}</span>. Open it to activate your account.
+          </>
+        }
+        footer={
+          <p>
+            Already verified?{" "}
+            <Link className={linkClass} href="/login">
+              Log in
+            </Link>
+          </p>
+        }
+        icon={<MailCheck aria-hidden className="h-5 w-5" />}
+        title="Check your email"
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-mist">The link can take a minute to arrive. Check your spam folder if you don&apos;t see it.</p>
+          {resend.isError ? <Notice tone="danger">{errorMessage(resend.error)}</Notice> : null}
+          <Button disabled={resend.isPending} onClick={() => resend.mutate(submittedEmail)} variant="secondary">
+            {resend.isPending ? "Sending…" : "Send the link again"}
+          </Button>
         </div>
       </AuthPanel>
     );
   }
+
+  const errors = form.formState.errors;
   return (
-    <AuthPanel title="Create Account" footer={<p className="text-muted-foreground">Already have an account? <Link className="text-cyan-200 hover:text-cyan-100" href="/login">Sign in</Link></p>}>
-      <form className="space-y-4" onSubmit={form.handleSubmit((values) => signup.mutate(values))}>
-        <label className="block text-sm">Email<input className={inputClassName} type="email" autoComplete="email" {...form.register("email")} /><FieldError message={form.formState.errors.email?.message} /></label>
-        <label className="block text-sm">Password<input className={inputClassName} type="password" autoComplete="new-password" {...form.register("password")} /><FieldError message={form.formState.errors.password?.message} /><span className="mt-1 block text-xs text-muted-foreground">Minimum 12 characters</span></label>
-        <label className="block text-sm">Confirm Password<input className={inputClassName} type="password" autoComplete="new-password" {...form.register("confirmPassword")} /><FieldError message={form.formState.errors.confirmPassword?.message} /></label>
-        {signup.isError ? <p className="text-sm text-red-300">{errorMessage(signup.error)}</p> : null}
-        <Button className="w-full" disabled={signup.isPending} type="submit">{signup.isPending ? "Creating account..." : "Create account"}</Button>
+    <AuthPanel
+      description="Trade spot crypto pairs against USDT."
+      footer={
+        <p>
+          Already have an account?{" "}
+          <Link className={linkClass} href="/login">
+            Log in
+          </Link>
+        </p>
+      }
+      title="Create your account"
+    >
+      <form className="space-y-4" noValidate onSubmit={form.handleSubmit((values) => signup.mutate(values))}>
+        <Field error={errors.email?.message} label="Email">
+          <Input aria-invalid={Boolean(errors.email)} autoComplete="email" autoFocus type="email" {...form.register("email")} />
+        </Field>
+        <Field error={errors.password?.message} hint={PASSWORD_HINT} label="Password">
+          <PasswordInput aria-invalid={Boolean(errors.password)} autoComplete="new-password" {...form.register("password")} />
+        </Field>
+        <Field error={errors.confirmPassword?.message} label="Confirm password">
+          <PasswordInput aria-invalid={Boolean(errors.confirmPassword)} autoComplete="new-password" {...form.register("confirmPassword")} />
+        </Field>
+        {signup.isError ? <Notice tone="danger">{errorMessage(signup.error)}</Notice> : null}
+        <Button className="w-full" disabled={signup.isPending} size="lg" type="submit">
+          {signup.isPending ? "Creating account…" : "Create account"}
+        </Button>
       </form>
     </AuthPanel>
   );
 }
 
-export function RegisterForm() { return <SignupForm />; }
+/* ------------------------------------------------------------------------ */
+/* Password reset                                                            */
+/* ------------------------------------------------------------------------ */
 
 export function PasswordResetForm() {
   const [submitted, setSubmitted] = useState(false);
   const form = useForm<PasswordResetValues>({ resolver: zodResolver(passwordResetSchema), defaultValues: { email: "" } });
   const reset = useMutation({ mutationFn: (values: PasswordResetValues) => heliumApi.requestPasswordReset(values.email), onSuccess: () => setSubmitted(true) });
+  const backLink = (
+    <Link className={linkClass} href="/login">
+      Back to log in
+    </Link>
+  );
+
   if (submitted) {
     return (
-      <AuthPanel title="Check Your Email">
-        <div className="space-y-4">
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4"><p className="text-sm text-emerald-300">If an account exists for that email, we have sent a password reset link.</p></div>
-          <p className="text-sm text-muted-foreground">The link expires in 30 minutes.</p>
-          <Link className="block text-sm text-cyan-200 hover:text-cyan-100" href="/login">Back to sign in</Link>
-        </div>
-      </AuthPanel>
+      <AuthPanel
+        description="If an account uses that email, we've sent it a link to reset the password. The link expires in 30 minutes."
+        footer={backLink}
+        icon={<MailCheck aria-hidden className="h-5 w-5" />}
+        title="Check your email"
+      />
     );
   }
   return (
-    <AuthPanel title="Forgot Password" footer={<Link href="/login" className="text-cyan-200 hover:text-cyan-100">Back to sign in</Link>}>
-      <form className="space-y-4" onSubmit={form.handleSubmit((values) => reset.mutate(values))}>
-        <p className="text-sm text-muted-foreground">Enter your email and we will send you a reset link.</p>
-        <label className="block text-sm">Email<input className={inputClassName} type="email" autoComplete="email" {...form.register("email")} /><FieldError message={form.formState.errors.email?.message} /></label>
-        {reset.isError ? <p className="text-sm text-red-300">{errorMessage(reset.error)}</p> : null}
-        <Button className="w-full" disabled={reset.isPending} type="submit">{reset.isPending ? "Sending..." : "Send reset link"}</Button>
+    <AuthPanel description="Enter your account email and we'll send you a link to choose a new password." footer={backLink} title="Reset your password">
+      <form className="space-y-4" noValidate onSubmit={form.handleSubmit((values) => reset.mutate(values))}>
+        <Field error={form.formState.errors.email?.message} label="Email">
+          <Input aria-invalid={Boolean(form.formState.errors.email)} autoComplete="email" autoFocus type="email" {...form.register("email")} />
+        </Field>
+        {reset.isError ? <Notice tone="danger">{errorMessage(reset.error)}</Notice> : null}
+        <Button className="w-full" disabled={reset.isPending} size="lg" type="submit">
+          {reset.isPending ? "Sending…" : "Send reset link"}
+        </Button>
       </form>
     </AuthPanel>
   );
@@ -171,138 +304,362 @@ export function PasswordResetForm() {
 
 export function ResetPasswordForm() {
   const params = useSearchParams();
-  const router = useRouter();
   const token = params.get("token") ?? "";
   const [success, setSuccess] = useState(false);
   const form = useForm<ResetPasswordValues>({ resolver: zodResolver(resetPasswordSchema), defaultValues: { token, newPassword: "", confirmPassword: "" } });
   const reset = useMutation({
     mutationFn: (values: ResetPasswordValues) => heliumApi.confirmPasswordReset(values.token, values.newPassword),
-    onSuccess: () => { setSuccess(true); setTimeout(() => router.push("/login"), 2000); }
+    onSuccess: () => setSuccess(true)
   });
-  if (success) return <AuthPanel title="Password Reset"><div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4"><p className="text-sm text-emerald-300">Password reset successfully. Redirecting to sign in...</p></div></AuthPanel>;
+
+  if (success) {
+    return (
+      <AuthPanel description="Your password has been changed. Log in with the new one." icon={<Check aria-hidden className="h-5 w-5" />} title="Password updated">
+        <ButtonLink className="w-full" href="/login" size="lg">
+          Log in
+        </ButtonLink>
+      </AuthPanel>
+    );
+  }
+  if (!token) {
+    return (
+      <AuthPanel description="This reset link is missing its token. Request a new link and open it from the email." title="Link incomplete">
+        <ButtonLink className="w-full" href="/password-reset" size="lg">
+          Request a new link
+        </ButtonLink>
+      </AuthPanel>
+    );
+  }
+
+  const errors = form.formState.errors;
   return (
-    <AuthPanel title="Reset Password">
-      <form className="space-y-4" onSubmit={form.handleSubmit((values) => reset.mutate(values))}>
+    <AuthPanel title="Choose a new password">
+      <form className="space-y-4" noValidate onSubmit={form.handleSubmit((values) => reset.mutate(values))}>
         <input type="hidden" {...form.register("token")} />
-        <label className="block text-sm">New Password<input className={inputClassName} type="password" autoComplete="new-password" {...form.register("newPassword")} /><FieldError message={form.formState.errors.newPassword?.message} /><span className="mt-1 block text-xs text-muted-foreground">Minimum 12 characters</span></label>
-        <label className="block text-sm">Confirm New Password<input className={inputClassName} type="password" autoComplete="new-password" {...form.register("confirmPassword")} /><FieldError message={form.formState.errors.confirmPassword?.message} /></label>
-        {reset.isError ? <p className="text-sm text-red-300">{errorMessage(reset.error)}</p> : null}
-        <Button className="w-full" disabled={reset.isPending} type="submit">{reset.isPending ? "Resetting..." : "Reset password"}</Button>
+        <Field error={errors.newPassword?.message} hint={PASSWORD_HINT} label="New password">
+          <PasswordInput aria-invalid={Boolean(errors.newPassword)} autoComplete="new-password" autoFocus {...form.register("newPassword")} />
+        </Field>
+        <Field error={errors.confirmPassword?.message} label="Confirm new password">
+          <PasswordInput aria-invalid={Boolean(errors.confirmPassword)} autoComplete="new-password" {...form.register("confirmPassword")} />
+        </Field>
+        {errors.token ? <Notice tone="danger">This reset link isn&apos;t valid. Request a new one.</Notice> : null}
+        {reset.isError ? <Notice tone="danger">{errorMessage(reset.error)}</Notice> : null}
+        <Button className="w-full" disabled={reset.isPending} size="lg" type="submit">
+          {reset.isPending ? "Saving…" : "Save new password"}
+        </Button>
       </form>
     </AuthPanel>
   );
 }
 
+/* ------------------------------------------------------------------------ */
+/* Email verification                                                        */
+/* ------------------------------------------------------------------------ */
+
 export function EmailVerificationForm() {
   const params = useSearchParams();
-  const router = useRouter();
-  const form = useForm<EmailVerificationValues>({ resolver: zodResolver(emailVerificationSchema), defaultValues: { token: params.get("token") ?? "" } });
+  const linkToken = params.get("token") ?? "";
+  const form = useForm<EmailVerificationValues>({ resolver: zodResolver(emailVerificationSchema), defaultValues: { token: linkToken } });
   const resendForm = useForm<ResendVerificationValues>({ resolver: zodResolver(resendVerificationSchema), defaultValues: { email: "" } });
-  const verify = useMutation({ mutationFn: (values: EmailVerificationValues) => heliumApi.verifyEmail(values.token), onSuccess: () => { setTimeout(() => router.push("/login"), 1500); } });
+  const verify = useMutation({ mutationFn: (values: EmailVerificationValues) => heliumApi.verifyEmail(values.token) });
+  const { mutate: verifyMutate } = verify;
   const resend = useMutation({ mutationFn: (values: ResendVerificationValues) => heliumApi.resendVerification(values.email) });
+
+  // Opening the emailed link verifies straight away; the ref keeps it to one request.
+  const attempted = useRef(false);
+  useEffect(() => {
+    if (!linkToken || attempted.current) return;
+    attempted.current = true;
+    verifyMutate({ token: linkToken });
+  }, [linkToken, verifyMutate]);
+
+  if (verify.isSuccess) {
+    return (
+      <AuthPanel description="Your email address is confirmed and your account is active." icon={<Check aria-hidden className="h-5 w-5" />} title="Email verified">
+        <ButtonLink className="w-full" href="/login" size="lg">
+          Log in
+        </ButtonLink>
+      </AuthPanel>
+    );
+  }
+  if (linkToken && (verify.isPending || verify.isIdle)) {
+    return <AuthPanel description="Confirming your email address…" title="Verifying" />;
+  }
+
   return (
-    <AuthPanel title="Verify Email">
-      <form className="space-y-4" onSubmit={form.handleSubmit((values) => verify.mutate(values))}>
-        <p className="text-sm text-muted-foreground">Enter the verification token from your email.</p>
-        <label className="block text-sm">Verification Token<input className={inputClassName} {...form.register("token")} /><FieldError message={form.formState.errors.token?.message} /></label>
-        {verify.isSuccess ? <p className="text-sm text-emerald-300">Email verified! Redirecting to sign in...</p> : null}
-        {verify.isError ? <p className="text-sm text-red-300">{errorMessage(verify.error)}</p> : null}
-        <Button className="w-full" disabled={verify.isPending} type="submit">{verify.isPending ? "Verifying..." : "Verify email"}</Button>
-      </form>
-      <div className="mt-4 border-t border-border pt-4">
-        <p className="text-sm text-muted-foreground">Did not receive the email?</p>
-        <form className="mt-3 space-y-3" onSubmit={resendForm.handleSubmit((values) => resend.mutate(values))}>
-          <label className="block text-sm">Email<input className={inputClassName} type="email" autoComplete="email" {...resendForm.register("email")} /><FieldError message={resendForm.formState.errors.email?.message} /></label>
-          {resend.isSuccess ? <p className="text-sm text-emerald-300">If the account is unverified, a new email has been sent.</p> : null}
-          {resend.isError ? <p className="text-sm text-red-300">{errorMessage(resend.error)}</p> : null}
-          <Button variant="ghost" size="sm" className="text-cyan-200" disabled={resend.isPending} type="submit">{resend.isPending ? "Sending..." : "Resend verification email"}</Button>
-        </form>
+    <AuthPanel
+      description={linkToken ? undefined : "Paste the code from your verification email, or open the link in that email."}
+      footer={
+        <Link className={linkClass} href="/login">
+          Back to log in
+        </Link>
+      }
+      title={linkToken ? "We couldn't verify that link" : "Verify your email"}
+    >
+      <div className="space-y-6">
+        {verify.isError ? <Notice tone="danger">{errorMessage(verify.error)} The link may have expired. Send yourself a new one below.</Notice> : null}
+        {!linkToken ? (
+          <form className="space-y-4" noValidate onSubmit={form.handleSubmit((values) => verify.mutate(values))}>
+            <Field error={form.formState.errors.token?.message ? "Enter the full code from the email." : undefined} label="Verification code">
+              <Input aria-invalid={Boolean(form.formState.errors.token)} autoComplete="off" className="font-mono" {...form.register("token")} />
+            </Field>
+            <Button className="w-full" disabled={verify.isPending} size="lg" type="submit">
+              {verify.isPending ? "Verifying…" : "Verify email"}
+            </Button>
+          </form>
+        ) : null}
+        <div className="space-y-3 border-t border-border/70 pt-5">
+          <p className="text-sm font-medium text-pearl">Need a new link?</p>
+          {resend.isSuccess ? (
+            <Notice tone="success">If that account still needs verifying, a new link is on its way.</Notice>
+          ) : (
+            <form className="flex gap-2" noValidate onSubmit={resendForm.handleSubmit((values) => resend.mutate(values))}>
+              <div className="min-w-0 flex-1">
+                <Input
+                  aria-invalid={Boolean(resendForm.formState.errors.email)}
+                  aria-label="Email"
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  type="email"
+                  {...resendForm.register("email")}
+                />
+              </div>
+              <Button disabled={resend.isPending} type="submit" variant="secondary">
+                {resend.isPending ? "Sending…" : "Send link"}
+              </Button>
+            </form>
+          )}
+          {resendForm.formState.errors.email ? <p className="text-xs text-sell">{resendForm.formState.errors.email.message}</p> : null}
+          {resend.isError ? <Notice tone="danger">{errorMessage(resend.error)}</Notice> : null}
+        </div>
       </div>
     </AuthPanel>
   );
 }
 
-export function ChangePasswordForm({ onSuccess }: { onSuccess?: () => void }) {
+/* ------------------------------------------------------------------------ */
+/* Account security forms (used in Settings)                                 */
+/* ------------------------------------------------------------------------ */
+
+export function ChangePasswordForm({ onSuccess }: Readonly<{ onSuccess?: () => void }>) {
   const form = useForm<ChangePasswordValues>({ resolver: zodResolver(changePasswordSchema), defaultValues: { currentPassword: "", newPassword: "", confirmPassword: "" } });
-  const change = useMutation({ mutationFn: (values: ChangePasswordValues) => heliumApi.changePassword(values.currentPassword, values.newPassword), onSuccess: () => { form.reset(); onSuccess?.(); } });
+  const change = useMutation({
+    mutationFn: (values: ChangePasswordValues) => heliumApi.changePassword(values.currentPassword, values.newPassword),
+    onSuccess: () => {
+      form.reset();
+      toast("Password changed", "success");
+      onSuccess?.();
+    }
+  });
+  const errors = form.formState.errors;
   return (
-    <form className="space-y-4" onSubmit={form.handleSubmit((values) => change.mutate(values))}>
-      <label className="block text-sm">Current Password<input className={inputClassName} type="password" autoComplete="current-password" {...form.register("currentPassword")} /><FieldError message={form.formState.errors.currentPassword?.message} /></label>
-      <label className="block text-sm">New Password<input className={inputClassName} type="password" autoComplete="new-password" {...form.register("newPassword")} /><FieldError message={form.formState.errors.newPassword?.message} /><span className="mt-1 block text-xs text-muted-foreground">Minimum 12 characters</span></label>
-      <label className="block text-sm">Confirm New Password<input className={inputClassName} type="password" autoComplete="new-password" {...form.register("confirmPassword")} /><FieldError message={form.formState.errors.confirmPassword?.message} /></label>
-      {change.isSuccess ? <p className="text-sm text-emerald-300">Password changed successfully.</p> : null}
-      {change.isError ? <p className="text-sm text-red-300">{errorMessage(change.error)}</p> : null}
-      <Button className="w-full" disabled={change.isPending} type="submit">{change.isPending ? "Changing..." : "Change password"}</Button>
+    <form className="max-w-md space-y-4" noValidate onSubmit={form.handleSubmit((values) => change.mutate(values))}>
+      <Field error={errors.currentPassword?.message} label="Current password">
+        <PasswordInput aria-invalid={Boolean(errors.currentPassword)} autoComplete="current-password" {...form.register("currentPassword")} />
+      </Field>
+      <Field error={errors.newPassword?.message} hint={PASSWORD_HINT} label="New password">
+        <PasswordInput aria-invalid={Boolean(errors.newPassword)} autoComplete="new-password" {...form.register("newPassword")} />
+      </Field>
+      <Field error={errors.confirmPassword?.message} label="Confirm new password">
+        <PasswordInput aria-invalid={Boolean(errors.confirmPassword)} autoComplete="new-password" {...form.register("confirmPassword")} />
+      </Field>
+      {change.isError ? <Notice tone="danger">{errorMessage(change.error)}</Notice> : null}
+      <Button disabled={change.isPending} type="submit">
+        {change.isPending ? "Changing…" : "Change password"}
+      </Button>
     </form>
   );
 }
 
-export function TotpSetupForm({ onSuccess }: { onSuccess?: () => void }) {
+export function TotpSetupForm({ onSuccess }: Readonly<{ onSuccess?: () => void }>) {
   const [step, setStep] = useState<"idle" | "setup" | "done">("idle");
   const [setupData, setSetupData] = useState<{ secret: string; otpAuthUrl: string; qrCodeDataUrl: string } | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const form = useForm<TotpCodeValues>({ resolver: zodResolver(totpCodeSchema), defaultValues: { code: "" } });
-  const beginSetup = useMutation({ mutationFn: heliumApi.totpSetup, onSuccess: (data) => { setSetupData(data); setStep("setup"); } });
-  const confirmSetup = useMutation({ mutationFn: (values: TotpCodeValues) => heliumApi.totpConfirm(values.code), onSuccess: (data) => { setBackupCodes(data.backupCodes); setStep("done"); onSuccess?.(); } });
-  if (step === "idle") return (
-    <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">Two-factor authentication adds an extra layer of security.</p>
-      {beginSetup.isError ? <p className="text-sm text-red-300">{errorMessage(beginSetup.error)}</p> : null}
-      <Button onClick={() => beginSetup.mutate()} disabled={beginSetup.isPending}>{beginSetup.isPending ? "Setting up..." : "Enable 2FA"}</Button>
-    </div>
-  );
-  if (step === "setup" && setupData) return (
-    <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">Scan this QR code with your authenticator app, or enter the secret key manually.</p>
-      <div className="flex justify-center rounded-lg border border-border bg-white p-4">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={setupData.qrCodeDataUrl} alt="Authenticator QR code" className="h-48 w-48" />
+  const beginSetup = useMutation({
+    mutationFn: heliumApi.totpSetup,
+    onSuccess: (data) => {
+      setSetupData(data);
+      setStep("setup");
+    }
+  });
+  const confirmSetup = useMutation({
+    mutationFn: (values: TotpCodeValues) => heliumApi.totpConfirm(values.code),
+    onSuccess: (data) => {
+      setBackupCodes(data.backupCodes);
+      setStep("done");
+      onSuccess?.();
+    }
+  });
+
+  if (step === "setup" && setupData) {
+    return (
+      <div className="grid gap-6 md:grid-cols-[auto_minmax(0,1fr)]">
+        <div className="w-fit rounded-lg bg-white p-3">
+          {/* eslint-disable-next-line @next/next/no-img-element -- data URL from the API */}
+          <img alt="QR code to add Helium to your authenticator app" className="h-44 w-44" src={setupData.qrCodeDataUrl} />
+        </div>
+        <div className="space-y-4">
+          <p className="text-sm text-mist">Scan the code with an authenticator app such as 1Password, Authy or Google Authenticator. Can&apos;t scan it? Enter this key instead:</p>
+          <CopyValue label="Setup key" value={setupData.secret} />
+          <form className="space-y-3" noValidate onSubmit={form.handleSubmit((values) => confirmSetup.mutate(values))}>
+            <Field error={form.formState.errors.code?.message} label="6-digit code from the app">
+              <Input
+                aria-invalid={Boolean(form.formState.errors.code)}
+                autoComplete="one-time-code"
+                className="num max-w-48 tracking-[0.3em]"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="000000"
+                {...form.register("code")}
+              />
+            </Field>
+            {confirmSetup.isError ? <Notice tone="danger">{errorMessage(confirmSetup.error)}</Notice> : null}
+            <Button disabled={confirmSetup.isPending} type="submit">
+              {confirmSetup.isPending ? "Turning on…" : "Turn on two-step verification"}
+            </Button>
+          </form>
+        </div>
       </div>
-      <div className="rounded-lg border border-border bg-black/20 p-4"><p className="mb-2 text-xs font-medium text-muted-foreground">Secret Key</p><code className="break-all text-xs text-cyan-200">{setupData.secret}</code></div>
-      <form className="space-y-4" onSubmit={form.handleSubmit((values) => confirmSetup.mutate(values))}>
-        <label className="block text-sm">Enter the 6-digit code from your app to confirm<input className={inputClassName} type="text" inputMode="numeric" maxLength={6} placeholder="000000" autoComplete="one-time-code" {...form.register("code")} /><FieldError message={form.formState.errors.code?.message} /></label>
-        {confirmSetup.isError ? <p className="text-sm text-red-300">{errorMessage(confirmSetup.error)}</p> : null}
-        <Button className="w-full" disabled={confirmSetup.isPending} type="submit">{confirmSetup.isPending ? "Confirming..." : "Confirm & Enable 2FA"}</Button>
-      </form>
-    </div>
-  );
-  if (step === "done") return (
-    <div className="space-y-4">
-      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4"><p className="text-sm font-medium text-emerald-300">Two-factor authentication enabled!</p></div>
-      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
-        <p className="mb-3 text-sm font-medium text-amber-300">Save your backup codes - they will not be shown again</p>
-        <div className="grid grid-cols-2 gap-2">{backupCodes.map((code) => <code key={code} className="rounded bg-black/30 px-2 py-1 text-xs text-slate-200">{code}</code>)}</div>
+    );
+  }
+
+  if (step === "done") {
+    return (
+      <div className="space-y-4">
+        <Notice title="Two-step verification is on" tone="success">
+          You&apos;ll be asked for a code from your authenticator app each time you log in.
+        </Notice>
+        <BackupCodesList codes={backupCodes} />
       </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-mist">Protect your account with a code from an authenticator app each time you log in or withdraw.</p>
+      {beginSetup.isError ? <Notice tone="danger">{errorMessage(beginSetup.error)}</Notice> : null}
+      <Button disabled={beginSetup.isPending} onClick={() => beginSetup.mutate()}>
+        {beginSetup.isPending ? "Starting…" : "Set up two-step verification"}
+      </Button>
     </div>
   );
-  return null;
 }
 
-export function TotpDisableForm({ onSuccess }: { onSuccess?: () => void }) {
+export function TotpDisableForm({ onSuccess }: Readonly<{ onSuccess?: () => void }>) {
   const form = useForm<TotpCodeValues>({ resolver: zodResolver(totpCodeSchema), defaultValues: { code: "" } });
-  const disable = useMutation({ mutationFn: (values: TotpCodeValues) => heliumApi.totpDisable(values.code), onSuccess: () => { form.reset(); onSuccess?.(); } });
+  const disable = useMutation({
+    mutationFn: (values: TotpCodeValues) => heliumApi.totpDisable(values.code),
+    onSuccess: () => {
+      form.reset();
+      toast("Two-step verification turned off", "info");
+      onSuccess?.();
+    }
+  });
   return (
-    <form className="space-y-4" onSubmit={form.handleSubmit((values) => disable.mutate(values))}>
-      <p className="text-sm text-muted-foreground">Enter your current 2FA code to disable two-factor authentication.</p>
-      <label className="block text-sm">Authentication Code<input className={inputClassName} type="text" inputMode="numeric" maxLength={6} placeholder="000000" {...form.register("code")} /><FieldError message={form.formState.errors.code?.message} /></label>
-      {disable.isSuccess ? <p className="text-sm text-emerald-300">2FA disabled.</p> : null}
-      {disable.isError ? <p className="text-sm text-red-300">{errorMessage(disable.error)}</p> : null}
-      <Button variant="danger" className="w-full" disabled={disable.isPending} type="submit">{disable.isPending ? "Disabling..." : "Disable 2FA"}</Button>
+    <form className="max-w-md space-y-3" noValidate onSubmit={form.handleSubmit((values) => disable.mutate(values))}>
+      <Field error={form.formState.errors.code?.message} hint="Enter a current code from your authenticator app to confirm." label="Authentication code">
+        <Input
+          aria-invalid={Boolean(form.formState.errors.code)}
+          autoComplete="one-time-code"
+          className="num max-w-48 tracking-[0.3em]"
+          inputMode="numeric"
+          maxLength={6}
+          placeholder="000000"
+          {...form.register("code")}
+        />
+      </Field>
+      {disable.isError ? <Notice tone="danger">{errorMessage(disable.error)}</Notice> : null}
+      <Button disabled={disable.isPending} type="submit" variant="danger">
+        {disable.isPending ? "Turning off…" : "Turn off two-step verification"}
+      </Button>
     </form>
   );
 }
 
-function AuthPanel({ title, children, footer }: Readonly<{ title: string; children: React.ReactNode; footer?: React.ReactNode }>) {
+/** Backup codes with copy and download. Shown once, right after they are generated. */
+export function BackupCodesList({ codes }: Readonly<{ codes: string[] }>) {
+  const text = codes.join("\n");
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([`Helium backup codes\n\n${text}\n`], { type: "text/plain" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "helium-backup-codes.txt";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
   return (
-    <main className="flex min-h-screen items-center justify-center px-6 text-foreground">
-      <Card className="w-full max-w-md">
-        <CardContent className="p-6">
-          <p className="text-micro font-semibold uppercase text-cyan-200/80">HELIUM Access</p>
-          <h1 className="mt-2 text-display-md">{title}</h1>
-          <div className="mt-6">{children}</div>
-          {footer ? <div className="mt-4 text-sm">{footer}</div> : null}
-        </CardContent>
-      </Card>
-    </main>
+    <div className="space-y-3 rounded-lg border border-warning/30 bg-warning/[0.05] p-4">
+      <div>
+        <p className="text-sm font-medium text-pearl">Save your backup codes</p>
+        <p className="mt-1 text-sm text-mist">Each code works once if you lose access to your authenticator app. They won&apos;t be shown again.</p>
+      </div>
+      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {codes.map((code) => (
+          <li className="well rounded-sm px-2.5 py-1.5 text-center font-mono text-sm text-pearl" key={code}>
+            {code}
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap gap-2">
+        <CopyButton label="Copy codes" value={text} />
+        <Button onClick={download} size="sm" variant="secondary">
+          Download as text
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------ */
+/* Shared pieces                                                             */
+/* ------------------------------------------------------------------------ */
+
+function CopyValue({ label, value }: Readonly<{ label: string; value: string }>) {
+  return (
+    <div className="well flex items-center gap-2 rounded-md py-1.5 pl-3 pr-1.5">
+      <code aria-label={label} className="min-w-0 flex-1 break-all font-mono text-xs text-pearl">
+        {value}
+      </code>
+      <CopyButton label={`Copy ${label.toLowerCase()}`} value={value} iconOnly />
+    </div>
+  );
+}
+
+function CopyButton({ value, label, iconOnly = false }: Readonly<{ value: string; label: string; iconOnly?: boolean }>) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      toast("Couldn't copy. Select the text and copy it manually.", "danger");
+    }
+  };
+  const Icon = copied ? Check : Copy;
+  return (
+    <Button aria-label={iconOnly ? label : undefined} onClick={copy} size={iconOnly ? "icon" : "sm"} variant={iconOnly ? "ghost" : "secondary"}>
+      <Icon aria-hidden className="h-4 w-4" />
+      {iconOnly ? null : copied ? "Copied" : label}
+    </Button>
+  );
+}
+
+function AuthPanel({
+  title,
+  description,
+  icon,
+  children,
+  footer
+}: Readonly<{ title: string; description?: ReactNode; icon?: ReactNode; children?: ReactNode; footer?: ReactNode }>) {
+  return (
+    <div className="animate-fade-in">
+      {icon ? <span className="mb-5 grid h-10 w-10 place-items-center rounded-full border border-ion/25 bg-ion/10 text-ion">{icon}</span> : null}
+      <h1 className="text-display-md font-semibold tracking-[-0.02em] text-pearl text-balance">{title}</h1>
+      {description ? <p className="mt-3 text-sm leading-relaxed text-mist text-pretty">{description}</p> : null}
+      {children ? <div className="mt-8">{children}</div> : null}
+      {footer ? <div className="mt-8 text-sm text-mist">{footer}</div> : null}
+    </div>
   );
 }

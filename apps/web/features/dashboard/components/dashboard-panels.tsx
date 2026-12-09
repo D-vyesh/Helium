@@ -1,462 +1,579 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { DataTable } from "@/components/ui/table";
-import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
+import { ScrollRegion } from "@/components/ui/scroll-region";
+import { allocationSlices } from "@/features/dashboard/allocation";
+import { AssetMark } from "@/components/ui/asset-mark";
+import { Badge, statusTone } from "@/components/ui/badge";
+import { Button, ButtonLink } from "@/components/ui/button";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Search } from "@/components/ui/search";
+import { Skeleton } from "@/components/ui/skeleton";
+import { PriceChange, Sparkline, Stat } from "@/components/ui/stat";
+import { EmptyState, ErrorState } from "@/components/ui/state";
+import { DataTable } from "@/components/ui/table";
+import { Tooltip } from "@/components/ui/tooltip";
+import { pairLabel } from "@/features/market-data/hooks";
+import { OPEN_STATUSES, OpenOrdersTable, TradeHistoryTable } from "@/features/trading/components/trading-panels";
 import { heliumApi } from "@/lib/api/client";
-import type { ActivityItem, DashboardMarketCard, DashboardResponse, PortfolioAsset, WithdrawalRecord } from "@/lib/api/types";
+import type { ActivityItem, DashboardMarketCard, DashboardResponse, DepositRecord, PortfolioAsset, WithdrawalRecord } from "@/lib/api/types";
 import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils/cn";
-import { formatAmount, shortDate } from "@/lib/utils/format";
+import { formatAmount, formatPrice, formatUsd, humanize, shortDate } from "@/lib/utils/format";
 import { useMarketStream } from "@/lib/ws/market-stream";
 import { useTradingStream } from "@/lib/ws/trading-stream";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Bell,
+  CandlestickChart,
+  Pin,
+  PinOff,
+  Plus,
+  ShieldCheck,
+  Wallet,
+  X,
+  type LucideIcon
+} from "lucide-react";
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
-const PENDING_WITHDRAWAL_STATUSES = new Set(["REQUESTED", "APPROVED", "BROADCASTED"]);
+const PENDING_WITHDRAWAL_STATUSES = new Set([
+  "REQUESTED",
+  "APPROVED",
+  "WAITING_SIGNER",
+  "SIGNED",
+  "WAITING_BROADCAST",
+  "BROADCASTING",
+  "BROADCASTED",
+  "CONFIRMING",
+  "PENDING_CONFIRMATIONS"
+]);
 const PENDING_DEPOSIT_STATUSES = new Set(["DETECTED", "CONFIRMED"]);
 
 export function ExchangeDashboard() {
   const queryClient = useQueryClient();
   const dashboardQuery = useQuery({ queryKey: queryKeys.dashboard, queryFn: heliumApi.dashboard });
   const ordersQuery = useQuery({ queryKey: queryKeys.openOrders, queryFn: heliumApi.openOrders });
-  const tradesQuery = useQuery({ queryKey: queryKeys.trades, queryFn: heliumApi.tradeHistory });
-  const depositsQuery = useQuery({ queryKey: queryKeys.deposits, queryFn: heliumApi.deposits });
-  const withdrawalsQuery = useQuery({ queryKey: queryKeys.withdrawals, queryFn: heliumApi.withdrawals });
 
   const refreshDashboard = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard, exact: true });
   }, [queryClient]);
 
   useTradingStream((event) => {
     if (event.type === "heartbeat" || event.type === "connected") return;
     refreshDashboard();
-    void queryClient.invalidateQueries({ queryKey: queryKeys.openOrders });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.orderHistory });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.trades });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.balances });
+    for (const key of [queryKeys.openOrders, queryKeys.orderHistory, queryKeys.trades, queryKeys.balances]) {
+      void queryClient.invalidateQueries({ queryKey: key });
+    }
   });
 
-  if (dashboardQuery.isLoading) return <LoadingState label="Loading dashboard" />;
-  if (dashboardQuery.isError) {
-    return <ErrorState title="Could not load dashboard" error={dashboardQuery.error} onRetry={() => void dashboardQuery.refetch()} />;
+  if (dashboardQuery.isLoading) return <DashboardSkeleton />;
+  if (dashboardQuery.isError || !dashboardQuery.data) {
+    return <ErrorState error={dashboardQuery.error} onRetry={() => void dashboardQuery.refetch()} title="Your overview didn't load" />;
   }
   const dashboard = dashboardQuery.data;
-  if (!dashboard) return <EmptyState title="Dashboard unavailable" />;
-
-  const pendingDeposits = (depositsQuery.data ?? []).filter((deposit) => PENDING_DEPOSIT_STATUSES.has(String(deposit.status)));
-  const pendingWithdrawals = (withdrawalsQuery.data ?? []).filter((withdrawal) => PENDING_WITHDRAWAL_STATUSES.has(String(withdrawal.status)));
+  const openOrderCount = (ordersQuery.data ?? []).filter((order) => OPEN_STATUSES.includes(order.status)).length;
 
   return (
-    <div className="space-y-6">
-      <DashboardRealtimeBridge onMarketEvent={refreshDashboard} symbols={dashboard.markets.map((market) => market.marketSymbol)} />
-      <PortfolioHero dashboard={dashboard} />
-      <section className="grid gap-4 xl:grid-cols-[1.4fr_0.9fr]">
-        <PortfolioAssets assets={dashboard.portfolio.assets} />
-        <AllocationPanel assets={dashboard.portfolio.assets} />
+    <div className="space-y-5">
+      <DashboardRealtimeBridge onMarketEvent={refreshDashboard} symbols={dashboard.watchlist.map((item) => item.marketSymbol)} />
+      <PortfolioHero dashboard={dashboard} openOrders={ordersQuery.data ? openOrderCount : null} />
+
+      <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <HoldingsCard assets={dashboard.portfolio.assets} />
+        <WatchlistCard dashboard={dashboard} />
       </section>
-      <section className="grid gap-4 xl:grid-cols-[1fr_1fr]">
-        <MarketOverview dashboard={dashboard} />
-        <WatchlistPanel dashboard={dashboard} />
-      </section>
-      <section className="grid gap-4 xl:grid-cols-[1.25fr_0.75fr]">
+
+      <MarketsStrip markets={dashboard.markets} />
+
+      <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card>
-          <CardHeader><CardTitle>Open Orders</CardTitle></CardHeader>
-          <CardContent>
-            {ordersQuery.isLoading ? <LoadingState label="Loading open orders" /> : null}
-            {ordersQuery.isError ? <ErrorState title="Could not load open orders" error={ordersQuery.error} onRetry={() => void ordersQuery.refetch()} /> : null}
-            {ordersQuery.data && !ordersQuery.data.length ? <EmptyState title="No open orders" /> : null}
-            {ordersQuery.data?.length ? (
-              <DataTable
-                columns={["Market", "Side", "Price", "Quantity", "Filled", "Status"]}
-                rows={ordersQuery.data.map((order) => [
-                  order.marketSymbol,
-                  order.side,
-                  formatAmount(order.limitPrice),
-                  formatAmount(order.quantity),
-                  formatAmount(order.filledQuantity),
-                  <Badge key={order.id} tone={order.status === "OPEN" ? "success" : "warning"}>{order.status}</Badge>
-                ])}
-              />
-            ) : null}
-          </CardContent>
+          <CardHeader actions={<ButtonLink href="/orders/open" size="sm" variant="ghost">View all</ButtonLink>}>
+            <CardTitle>Open orders</CardTitle>
+          </CardHeader>
+          <OpenOrdersTable compact />
         </Card>
-        <ActivityCenter activity={dashboard.activity} />
+        <ActivityCard activity={dashboard.activity} />
       </section>
-      <section className="grid gap-4 xl:grid-cols-3">
-        <RecentTradesPanel query={tradesQuery} />
-        <PendingDepositsPanel rows={pendingDeposits} loading={depositsQuery.isLoading} error={depositsQuery.error} onRetry={() => void depositsQuery.refetch()} />
-        <PendingWithdrawalsPanel rows={pendingWithdrawals} loading={withdrawalsQuery.isLoading} error={withdrawalsQuery.error} onRetry={() => void withdrawalsQuery.refetch()} />
+
+      <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <Card>
+          <CardHeader actions={<ButtonLink href="/trades/history" size="sm" variant="ghost">View all</ButtonLink>}>
+            <CardTitle>Recent fills</CardTitle>
+          </CardHeader>
+          <TradeHistoryTable compact />
+        </Card>
+        <TransfersCard />
       </section>
     </div>
   );
 }
 
-function PortfolioHero({ dashboard }: Readonly<{ dashboard: DashboardResponse }>) {
-  const status = dashboard.exchangeStatus;
+/* ---- Portfolio hero ------------------------------------------------------ */
+
+function PortfolioHero({ dashboard, openOrders }: Readonly<{ dashboard: DashboardResponse; openOrders: number | null }>) {
+  const { portfolio, exchangeStatus } = dashboard;
+  const dailyUp = portfolio.dailyChange > 0;
+  const dailyDown = portfolio.dailyChange < 0;
   return (
-    <section className="grid gap-4 lg:grid-cols-[1.3fr_0.7fr]">
-      <Card className="overflow-hidden">
-        <CardContent className="relative p-5">
-          <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-cyan-300/70 via-emerald-300/50 to-amber-300/70" />
-          <p className="text-micro font-semibold uppercase text-muted-foreground">Portfolio Total</p>
-          <div className="mt-2 flex flex-wrap items-end gap-4">
-            <p className="font-mono text-4xl font-semibold text-foreground">${formatAmount(dashboard.portfolio.totalValue, 2)}</p>
-            <ChangePill value={dashboard.portfolio.dailyChangePercent} />
+    <section className="panel-raised grid overflow-hidden rounded-xl lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+      <div className="flex flex-col justify-between gap-6 p-5 sm:p-6">
+        <div>
+          <p className="text-sm text-mist">Estimated portfolio value</p>
+          <p className="num mt-2 text-display-md text-pearl sm:text-display-lg">{formatUsd(portfolio.totalValue)}</p>
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <PriceChange value={portfolio.dailyChangePercent} variant="pill" />
+            <span className={cn("num", dailyUp && "text-buy", dailyDown && "text-sell", !dailyUp && !dailyDown && "text-mist")}>
+              {dailyUp ? "+" : ""}
+              {formatUsd(portfolio.dailyChange)}
+            </span>
+            <span className="text-mist">in the last 24 hours</span>
           </div>
-          <div className="mt-5 grid gap-3 md:grid-cols-3">
-            <Metric label="Daily Change" value={`$${formatAmount(dashboard.portfolio.dailyChange, 2)}`} />
-            <Metric label="Assets" value={String(dashboard.portfolio.assetCount)} />
-            <Metric label="Active Markets" value={String(status.activeMarkets)} />
-          </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm font-semibold text-foreground">Exchange Status</p>
-            <Badge tone={status.connected ? "success" : "warning"}>{status.connected ? "Live" : "Syncing"}</Badge>
-          </div>
-          <Metric label="Source" value={status.source} />
-          <Metric label="Last Synchronization" value={status.lastSynchronization ? shortDate(status.lastSynchronization) : "—"} />
-          <div className="grid grid-cols-2 gap-3">
-            <Metric label="Reconnects" value={String(status.reconnects)} />
-            <Metric label="Dropped" value={String(status.droppedMessages)} />
-          </div>
-        </CardContent>
-      </Card>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <ButtonLink href="/wallet/deposit">
+            <ArrowDownToLine aria-hidden />
+            Deposit
+          </ButtonLink>
+          <ButtonLink href="/trade" variant="secondary">
+            <CandlestickChart aria-hidden />
+            Trade
+          </ButtonLink>
+          <ButtonLink href="/wallet/withdraw" variant="ghost">
+            <ArrowUpFromLine aria-hidden />
+            Withdraw
+          </ButtonLink>
+        </div>
+
+        <div className="grid grid-cols-3 gap-4 border-t border-border/70 pt-4">
+          <Stat label="Assets" size="sm" value={portfolio.assetCount} />
+          <Stat label="Open orders" size="sm" value={openOrders ?? "—"} />
+          <Stat
+            label="Market data"
+            size="sm"
+            value={
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden className={cn("h-1.5 w-1.5 rounded-full", exchangeStatus.connected ? "bg-buy" : "bg-warning")} />
+                {exchangeStatus.connected ? "Live" : "Reconnecting"}
+              </span>
+            }
+            detail={exchangeStatus.lastSynchronization ? `Synced ${shortDate(exchangeStatus.lastSynchronization)}` : undefined}
+          />
+        </div>
+      </div>
+      <AllocationPanel assets={portfolio.assets} />
     </section>
   );
 }
 
-function PortfolioAssets({ assets }: Readonly<{ assets: PortfolioAsset[] }>) {
-  if (!assets.length) return <EmptyState title="No portfolio assets" />;
-  return (
-    <Card>
-      <CardHeader><CardTitle>Portfolio</CardTitle></CardHeader>
-      <CardContent>
-        <DataTable
-          columns={["Asset", "Available", "Locked", "Total", "Price", "Value", "Allocation", "Avg", "PnL"]}
-          rows={assets.map((asset) => [
-            <span className="font-semibold text-cyan-100" key={asset.asset}>{asset.asset}</span>,
-            formatAmount(asset.available),
-            formatAmount(asset.locked),
-            formatAmount(asset.total),
-            asset.currentPrice === null ? "—" : `$${formatAmount(asset.currentPrice, 2)}`,
-            asset.marketValue === null ? "—" : `$${formatAmount(asset.marketValue, 2)}`,
-            `${formatAmount(asset.allocationPercent, 2)}%`,
-            asset.averageAcquisitionPrice === null ? "—" : `$${formatAmount(asset.averageAcquisitionPrice, 2)}`,
-            <PnlValue key={`${asset.asset}-pnl`} value={asset.unrealizedPnl} />
-          ])}
-        />
-      </CardContent>
-    </Card>
-  );
-}
-
 function AllocationPanel({ assets }: Readonly<{ assets: PortfolioAsset[] }>) {
-  const visible = assets.filter((asset) => asset.allocationPercent > 0);
+  const slices = allocationSlices(assets);
   return (
-    <Card>
-      <CardHeader><CardTitle>Allocation</CardTitle></CardHeader>
-      <CardContent className="space-y-4">
-        {!visible.length ? <EmptyState title="No priced assets" /> : null}
-        {visible.length ? (
-          <>
-            <div className="flex h-3 overflow-hidden rounded-sm bg-white/8">
-              {visible.map((asset, index) => (
-                <span
-                  aria-label={`${asset.asset} ${formatAmount(asset.allocationPercent, 2)}%`}
-                  className={cn("h-full", allocationColor(index))}
-                  key={asset.asset}
-                  style={{ width: `${Math.max(1, asset.allocationPercent)}%` }}
-                />
-              ))}
-            </div>
-            <div className="space-y-3">
-              {visible.map((asset, index) => (
-                <div className="grid grid-cols-[12px_1fr_auto] items-center gap-3 text-sm" key={asset.asset}>
-                  <span className={cn("h-3 rounded-sm", allocationColor(index))} />
-                  <span className="font-semibold text-foreground">{asset.asset}</span>
-                  <span className="font-mono text-muted-foreground">{formatAmount(asset.allocationPercent, 2)}%</span>
-                </div>
-              ))}
-            </div>
-          </>
-        ) : null}
-      </CardContent>
-    </Card>
-  );
-}
-
-function MarketOverview({ dashboard }: Readonly<{ dashboard: DashboardResponse }>) {
-  return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
-        <CardTitle>Market Overview</CardTitle>
-        <Badge tone={dashboard.exchangeStatus.connected ? "success" : "warning"}>{dashboard.exchangeStatus.connected ? "Live" : "Syncing"}</Badge>
-      </CardHeader>
-      <CardContent className="grid gap-3">
-        {dashboard.markets.map((market) => <MarketCard market={market} key={market.marketSymbol} />)}
-      </CardContent>
-    </Card>
-  );
-}
-
-function WatchlistPanel({ dashboard }: Readonly<{ dashboard: DashboardResponse }>) {
-  const queryClient = useQueryClient();
-  const [search, setSearch] = useState("");
-  const watchlistSymbols = useMemo(() => new Set(dashboard.watchlist.map((item) => item.marketSymbol)), [dashboard.watchlist]);
-  const candidates = dashboard.markets.filter((market) => market.marketSymbol.toLowerCase().includes(search.toLowerCase()));
-  const mutation = useMutation({
-    mutationFn: heliumApi.upsertWatchlistItem,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.watchlist });
-    }
-  });
-  const remove = useMutation({
-    mutationFn: heliumApi.removeWatchlistItem,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.watchlist });
-    }
-  });
-
-  return (
-    <Card>
-      <CardHeader><CardTitle>Watchlist</CardTitle></CardHeader>
-      <CardContent className="space-y-4">
-        <Search onChange={(event) => setSearch(event.target.value)} placeholder="Search markets" value={search} />
-        <div className="space-y-2">
-          {dashboard.watchlist.map((item, index) => item.market ? (
-            <div className="grid grid-cols-[1fr_auto_auto] items-center gap-2 rounded-md border border-border/70 bg-black/18 p-3" key={item.marketSymbol}>
-              <Link className="font-semibold text-cyan-100 hover:text-cyan-50" href={`/trade?symbol=${item.marketSymbol}`}>{item.marketSymbol}</Link>
-              <Button
-                disabled={mutation.isPending}
-                onClick={() => mutation.mutate({ marketSymbol: item.marketSymbol, pinned: !item.pinned, sortOrder: index })}
-                size="sm"
-                type="button"
-                variant="secondary"
-              >
-                {item.pinned ? "Pinned" : "Pin"}
-              </Button>
-              <Button disabled={remove.isPending} onClick={() => remove.mutate(item.marketSymbol)} size="sm" type="button" variant="ghost">Remove</Button>
-            </div>
-          ) : null)}
-        </div>
-        {search ? (
-          <div className="space-y-2 border-t border-border/70 pt-3">
-            {candidates.map((market, index) => (
-              <div className="grid grid-cols-[1fr_auto] items-center gap-2 text-sm" key={market.marketSymbol}>
-                <span className="font-semibold">{market.marketSymbol}</span>
-                <Button
-                  disabled={mutation.isPending || watchlistSymbols.has(market.marketSymbol)}
-                  onClick={() => mutation.mutate({ marketSymbol: market.marketSymbol, pinned: false, sortOrder: dashboard.watchlist.length + index })}
-                  size="sm"
-                  type="button"
-                  variant="secondary"
-                >
-                  {watchlistSymbols.has(market.marketSymbol) ? "Added" : "Add"}
-                </Button>
-              </div>
+    <div className="border-t border-border/70 p-5 sm:p-6 lg:border-l lg:border-t-0">
+      <h2 className="text-sm font-semibold text-pearl">Allocation</h2>
+      {!slices.length ? (
+        <p className="mt-3 text-sm text-mist">Allocation appears once you hold an asset with a USDT price.</p>
+      ) : (
+        <>
+          <div aria-hidden className="mt-4 flex h-2.5 gap-0.5 overflow-hidden rounded-full">
+            {slices.map((slice) => (
+              <Tooltip label={`${slice.asset} ${slice.percent.toFixed(1)}%`} key={slice.asset}>
+                <span className="h-full first:rounded-l-full last:rounded-r-full" style={{ width: `${Math.max(slice.percent, 0.8)}%`, background: slice.color }} />
+              </Tooltip>
             ))}
           </div>
-        ) : null}
-      </CardContent>
-    </Card>
+          <table className="mt-4 w-full text-sm">
+            <caption className="sr-only">Portfolio allocation</caption>
+            <thead className="sr-only">
+              <tr>
+                <th scope="col">Asset</th>
+                <th scope="col">Value</th>
+                <th scope="col">Share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {slices.map((slice) => (
+                <tr className="border-b border-border/40 last:border-0" key={slice.asset}>
+                  <th className="py-2 text-left font-medium text-pearl" scope="row">
+                    <span className="inline-flex items-center gap-2.5">
+                      <span aria-hidden className="h-2.5 w-2.5 rounded-[3px]" style={{ background: slice.color }} />
+                      {slice.asset}
+                    </span>
+                  </th>
+                  <td className="num py-2 text-right text-mist">{formatUsd(slice.value)}</td>
+                  <td className="num w-20 py-2 text-right text-pearl">{slice.percent.toFixed(1)}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
   );
 }
 
-function ActivityCenter({ activity }: Readonly<{ activity: ActivityItem[] }>) {
+/* ---- Holdings ------------------------------------------------------------ */
+
+function HoldingsCard({ assets }: Readonly<{ assets: PortfolioAsset[] }>) {
+  const rows = [...assets].sort((left, right) => (right.marketValue ?? 0) - (left.marketValue ?? 0));
   return (
     <Card>
-      <CardHeader><CardTitle>Activity</CardTitle></CardHeader>
-      <CardContent className="space-y-3">
-        {!activity.length ? <EmptyState title="No recent activity" /> : null}
-        {activity.slice(0, 12).map((item) => (
-          <div className="grid grid-cols-[10px_1fr] gap-3 text-sm" key={item.id}>
-            <span className={cn("mt-1.5 h-2.5 rounded-full", activityTone(item.category))} />
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold text-foreground">{humanizeEvent(item.eventType)}</p>
-                <span className="text-xs text-muted-foreground">{shortDate(item.occurredAt)}</span>
-              </div>
-              <p className="mt-1 text-xs text-muted-foreground">{item.summary}</p>
-            </div>
-          </div>
-        ))}
-      </CardContent>
+      <CardHeader actions={<ButtonLink href="/wallet" size="sm" variant="ghost">Wallet</ButtonLink>}>
+        <CardTitle>Holdings</CardTitle>
+      </CardHeader>
+      {!rows.length ? (
+        <EmptyState
+          action={<ButtonLink href="/wallet/deposit">Deposit funds</ButtonLink>}
+          detail="Your assets and their value show up here after your first deposit is credited."
+          framed={false}
+          title="Nothing here yet"
+        />
+      ) : (
+        <DataTable
+          caption="Holdings"
+          columns={[
+            "Asset",
+            { label: "Amount", align: "right" },
+            { label: "Price", align: "right" },
+            { label: "24h", align: "right" },
+            { label: "Value", align: "right" },
+            { label: <abbr className="no-underline" title="Unrealised profit and loss">P&L</abbr>, align: "right" }
+          ]}
+          framed={false}
+          minWidth={620}
+          rowKey={(index) => rows[index].asset}
+          rows={rows.map((asset) => [
+            <span className="flex items-center gap-3" key="asset">
+              <AssetMark asset={asset.asset} />
+              <span>
+                <span className="block font-medium text-pearl">{asset.asset}</span>
+                {asset.locked > 0 ? <span className="block text-xs text-mist">{formatAmount(asset.locked, asset.asset === "USDT" ? 2 : 6)} in orders</span> : null}
+              </span>
+            </span>,
+            formatAmount(asset.total),
+            asset.currentPrice === null ? <span className="text-mist">—</span> : formatUsd(asset.currentPrice, asset.currentPrice < 1 ? 6 : 2),
+            <PriceChange key="change" value={asset.priceChangePercent24h} />,
+            <span className="font-medium text-pearl" key="value">
+              {formatUsd(asset.marketValue)}
+            </span>,
+            <SignedUsd key="pnl" value={asset.unrealizedPnl} />
+          ])}
+        />
+      )}
     </Card>
   );
 }
 
-function RecentTradesPanel({ query }: Readonly<{ query: ReturnType<typeof useQuery<unknown>> }>) {
-  const data = query.data as Awaited<ReturnType<typeof heliumApi.tradeHistory>> | undefined;
+function SignedUsd({ value }: Readonly<{ value: number | null }>) {
+  if (value === null) return <span className="text-mist">—</span>;
   return (
-    <Card>
-      <CardHeader><CardTitle>Recent Trades</CardTitle></CardHeader>
-      <CardContent>
-        {query.isLoading ? <LoadingState label="Loading recent trades" /> : null}
-        {query.isError ? <ErrorState title="Could not load recent trades" error={query.error} onRetry={() => void query.refetch()} /> : null}
-        {data && !data.length ? <EmptyState title="No recent trades" /> : null}
-        {data?.length ? (
-          <DataTable
-            columns={["Market", "Side", "Price", "Qty", "Time"]}
-            rows={data.slice(0, 8).map((trade) => [
-              trade.market,
-              trade.side,
-              formatAmount(trade.price),
-              formatAmount(trade.quantity),
-              shortDate(trade.time)
-            ])}
-          />
-        ) : null}
-      </CardContent>
-    </Card>
+    <span className={cn(value > 0 && "text-buy", value < 0 && "text-sell", value === 0 && "text-mist")}>
+      {value > 0 ? "+" : ""}
+      {formatUsd(value)}
+    </span>
   );
 }
 
-function PendingDepositsPanel({
-  rows,
-  loading,
-  error,
-  onRetry
-}: Readonly<{ rows: { id: string; asset: string; amount: number; network: string; status: string }[]; loading: boolean; error: unknown; onRetry: () => void }>) {
-  return (
-    <Card>
-      <CardHeader><CardTitle>Pending Deposits</CardTitle></CardHeader>
-      <CardContent>
-        {loading ? <LoadingState label="Loading deposits" /> : null}
-        {error ? <ErrorState title="Could not load deposits" error={error} onRetry={onRetry} /> : null}
-        {!loading && !error && !rows.length ? <EmptyState title="No pending deposits" /> : null}
-        {rows.length ? (
-          <DataTable
-            columns={["Asset", "Amount", "Network", "Status"]}
-            rows={rows.map((deposit) => [deposit.asset, formatAmount(deposit.amount), deposit.network, deposit.status])}
-          />
-        ) : null}
-      </CardContent>
-    </Card>
-  );
-}
+/* ---- Watchlist ----------------------------------------------------------- */
 
-function PendingWithdrawalsPanel({
-  rows,
-  loading,
-  error,
-  onRetry
-}: Readonly<{ rows: WithdrawalRecord[]; loading: boolean; error: unknown; onRetry: () => void }>) {
-  return (
-    <Card>
-      <CardHeader><CardTitle>Pending Withdrawals</CardTitle></CardHeader>
-      <CardContent>
-        {loading ? <LoadingState label="Loading withdrawals" /> : null}
-        {error ? <ErrorState title="Could not load withdrawals" error={error} onRetry={onRetry} /> : null}
-        {!loading && !error && !rows.length ? <EmptyState title="No pending withdrawals" /> : null}
-        {rows.length ? (
-          <DataTable
-            columns={["Asset", "Amount", "Network", "Status"]}
-            rows={rows.map((withdrawal) => [withdrawal.asset, formatAmount(withdrawal.amount), withdrawal.network, withdrawal.status])}
-          />
-        ) : null}
-      </CardContent>
-    </Card>
+function WatchlistCard({ dashboard }: Readonly<{ dashboard: DashboardResponse }>) {
+  const queryClient = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState("");
+  const watched = useMemo(() => new Set(dashboard.watchlist.map((item) => item.marketSymbol)), [dashboard.watchlist]);
+  const onSuccess = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard, exact: true });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.watchlist });
+  };
+  const upsert = useMutation({ mutationFn: heliumApi.upsertWatchlistItem, onSuccess });
+  const remove = useMutation({ mutationFn: heliumApi.removeWatchlistItem, onSuccess });
+  const candidates = dashboard.markets.filter(
+    (market) => !watched.has(market.marketSymbol) && `${market.marketSymbol} ${market.baseAsset}`.toLowerCase().includes(search.trim().toLowerCase())
   );
-}
+  const items = [...dashboard.watchlist].sort((left, right) => Number(right.pinned) - Number(left.pinned) || left.sortOrder - right.sortOrder);
 
-function MarketCard({ market }: Readonly<{ market: DashboardMarketCard }>) {
   return (
-    <Link
-      className="group grid gap-3 rounded-md border border-border/70 bg-black/18 p-3 transition hover:border-cyan-300/35 hover:bg-white/8"
-      href={`/trade?symbol=${market.marketSymbol}`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="font-semibold text-foreground">{market.marketSymbol}</p>
-          <p className="mt-1 font-mono text-xl text-slate-100">{market.currentPrice === null ? "—" : formatAmount(market.currentPrice, 2)}</p>
+    <Card className="flex flex-col">
+      <CardHeader
+        actions={
+          <Button aria-expanded={adding} onClick={() => setAdding((value) => !value)} size="sm" variant="ghost">
+            {adding ? <X aria-hidden /> : <Plus aria-hidden />}
+            {adding ? "Done" : "Add"}
+          </Button>
+        }
+      >
+        <CardTitle>Watchlist</CardTitle>
+      </CardHeader>
+      {adding ? (
+        <div className="space-y-2 border-b border-border/70 p-3">
+          <Search aria-label="Find a market" autoFocus onChange={(event) => setSearch(event.target.value)} placeholder="Find a market" value={search} />
+          <ul className="max-h-48 overflow-y-auto">
+            {candidates.map((market) => (
+              <li key={market.marketSymbol}>
+                <button
+                  className="flex w-full items-center justify-between rounded-sm px-2 py-2 text-sm text-pearl transition hover:bg-white/[0.05] disabled:opacity-50"
+                  disabled={upsert.isPending}
+                  onClick={() => upsert.mutate({ marketSymbol: market.marketSymbol, pinned: false, sortOrder: dashboard.watchlist.length })}
+                  type="button"
+                >
+                  {pairLabel(market.marketSymbol, market)}
+                  <Plus aria-hidden className="h-4 w-4 text-mist" />
+                </button>
+              </li>
+            ))}
+            {!candidates.length ? <li className="px-2 py-2 text-sm text-mist">Every listed market is already on your watchlist.</li> : null}
+          </ul>
         </div>
-        <ChangePill value={market.priceChangePercent24h} />
-      </div>
-      <Sparkline values={market.miniChart} />
-      <div className="grid grid-cols-3 gap-2 text-xs text-muted-foreground">
-        <span>High <b className="font-mono text-slate-300">{formatAmount(market.highPrice24h, 2)}</b></span>
-        <span>Low <b className="font-mono text-slate-300">{formatAmount(market.lowPrice24h, 2)}</b></span>
-        <span>Vol <b className="font-mono text-slate-300">{formatAmount(market.volume24h, 2)}</b></span>
-        <span>Bid <b className="font-mono text-emerald-300">{formatAmount(market.bestBid, 2)}</b></span>
-        <span>Ask <b className="font-mono text-red-300">{formatAmount(market.bestAsk, 2)}</b></span>
-        <span>Spread <b className="font-mono text-amber-200">{formatAmount(market.spread, 4)}</b></span>
-      </div>
-    </Link>
+      ) : null}
+      {!items.length ? (
+        <EmptyState detail="Add the markets you check most so their prices are here when you sign in." framed={false} title="Your watchlist is empty" />
+      ) : (
+        <ul className="divide-y divide-border/50">
+          {items.map((item) => (
+            <li className="group flex items-center gap-3 px-4 py-3" key={item.marketSymbol}>
+              <Link className="flex min-w-0 flex-1 items-center gap-3 rounded-sm" href={`/trade?symbol=${item.marketSymbol}`}>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 text-sm font-medium text-pearl">
+                    {pairLabel(item.marketSymbol, item.market)}
+                    {item.pinned ? <Pin aria-label="Pinned" className="h-3 w-3 text-mist" /> : null}
+                  </span>
+                  <span className="num mt-0.5 block text-xs text-mist">{formatPrice(item.market?.currentPrice)}</span>
+                </span>
+                <Sparkline className="h-7 w-16 shrink-0" values={item.market?.miniChart.slice(-36) ?? []} />
+                <PriceChange className="w-16 shrink-0 justify-end text-sm" value={item.market?.priceChangePercent24h} />
+              </Link>
+              <div className="flex shrink-0 gap-0.5 opacity-100 transition sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+                <Tooltip label={item.pinned ? "Unpin" : "Pin to top"}>
+                  <Button
+                    aria-label={item.pinned ? `Unpin ${item.marketSymbol}` : `Pin ${item.marketSymbol}`}
+                    disabled={upsert.isPending}
+                    onClick={() => upsert.mutate({ marketSymbol: item.marketSymbol, pinned: !item.pinned, sortOrder: item.sortOrder })}
+                    size="icon"
+                    variant="ghost"
+                  >
+                    {item.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+                  </Button>
+                </Tooltip>
+                <Tooltip label="Remove">
+                  <Button aria-label={`Remove ${item.marketSymbol}`} disabled={remove.isPending} onClick={() => remove.mutate(item.marketSymbol)} size="icon" variant="ghost">
+                    <X aria-hidden />
+                  </Button>
+                </Tooltip>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 }
+
+/* ---- Markets strip ------------------------------------------------------- */
+
+function MarketsStrip({ markets }: Readonly<{ markets: DashboardMarketCard[] }>) {
+  const shown = [...markets].sort((left, right) => (right.quoteVolume24h ?? 0) - (left.quoteVolume24h ?? 0)).slice(0, 4);
+  if (!shown.length) return null;
+  return (
+    <section aria-labelledby="markets-heading">
+      <div className="mb-3 flex items-end justify-between">
+        <h2 className="text-sm font-semibold text-pearl" id="markets-heading">
+          Most traded today
+        </h2>
+        <Link className="text-sm text-ion hover:underline" href="/markets">
+          All markets
+        </Link>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {shown.map((market) => (
+          <Link
+            className="panel group block rounded-lg p-4 transition hover:border-mist/30 focus-visible:outline-offset-2"
+            href={`/trade?symbol=${market.marketSymbol}`}
+            key={market.marketSymbol}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AssetMark asset={market.baseAsset} className="h-7 w-7 text-[0.625rem]" />
+                <span className="text-sm font-medium text-pearl">{pairLabel(market.marketSymbol, market)}</span>
+              </div>
+              <PriceChange className="text-sm" value={market.priceChangePercent24h} />
+            </div>
+            <p className="num mt-3 text-lg font-semibold tracking-[-0.01em] text-pearl">{formatPrice(market.currentPrice)}</p>
+            <Sparkline className="mt-2 h-10 w-full" values={market.miniChart} />
+            <p className="num mt-2 flex justify-between text-xs text-mist">
+              <span>L {formatPrice(market.lowPrice24h)}</span>
+              <span>H {formatPrice(market.highPrice24h)}</span>
+            </p>
+          </Link>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/* ---- Activity ------------------------------------------------------------ */
+
+const CATEGORY_ICON: Record<string, LucideIcon> = { TRADING: CandlestickChart, WALLET: Wallet, SECURITY: ShieldCheck };
+
+function ActivityCard({ activity }: Readonly<{ activity: ActivityItem[] }>) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Activity</CardTitle>
+        <CardDescription>Orders, transfers and sign-ins on your account.</CardDescription>
+      </CardHeader>
+      {!activity.length ? (
+        <EmptyState detail="Trades, transfers and security events will be listed here." framed={false} title="No activity yet" />
+      ) : (
+        <ScrollRegion as="ol" className="max-h-[22rem] divide-y divide-border/50 overflow-y-auto" label="Recent activity">
+          {activity.slice(0, 12).map((item) => {
+            const Icon = CATEGORY_ICON[item.category] ?? Bell;
+            return (
+              <li className="flex gap-3 px-4 py-3" key={item.id}>
+                <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-border bg-white/[0.03] text-mist">
+                  <Icon aria-hidden className="h-3.5 w-3.5" />
+                  <span className="sr-only">{humanize(item.category)}</span>
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <p className="truncate text-sm font-medium text-pearl">{humanize(item.eventType.replaceAll(".", "_"))}</p>
+                    <time className="num shrink-0 text-xs text-mist" dateTime={item.occurredAt}>
+                      {shortDate(item.occurredAt)}
+                    </time>
+                  </div>
+                  <p className="mt-0.5 text-xs text-mist">{item.summary}</p>
+                </div>
+              </li>
+            );
+          })}
+        </ScrollRegion>
+      )}
+    </Card>
+  );
+}
+
+/* ---- Transfers in progress ---------------------------------------------- */
+
+type Transfer = { id: string; direction: "in" | "out"; asset: string; amount: number; network: string; status: string; at: string };
+
+function TransfersCard() {
+  const deposits = useQuery({ queryKey: queryKeys.deposits, queryFn: heliumApi.deposits });
+  const withdrawals = useQuery({ queryKey: queryKeys.withdrawals, queryFn: heliumApi.withdrawals });
+  const transfers: Transfer[] = [
+    ...(deposits.data ?? [])
+      .filter((deposit: DepositRecord) => PENDING_DEPOSIT_STATUSES.has(String(deposit.status)))
+      .map((deposit) => ({ id: deposit.id, direction: "in" as const, asset: deposit.asset, amount: deposit.amount, network: deposit.network, status: String(deposit.status), at: deposit.createdAt })),
+    ...(withdrawals.data ?? [])
+      .filter((withdrawal: WithdrawalRecord) => PENDING_WITHDRAWAL_STATUSES.has(String(withdrawal.status)))
+      .map((withdrawal) => ({
+        id: withdrawal.id,
+        direction: "out" as const,
+        asset: withdrawal.asset,
+        amount: withdrawal.amount,
+        network: withdrawal.network,
+        status: String(withdrawal.status),
+        at: withdrawal.createdAt
+      }))
+  ].sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
+  const loading = deposits.isLoading || withdrawals.isLoading;
+  const failed = deposits.isError ? deposits : withdrawals.isError ? withdrawals : null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Transfers in progress</CardTitle>
+        <CardDescription>Deposits waiting for confirmations and withdrawals on their way.</CardDescription>
+      </CardHeader>
+      {loading ? (
+        <div className="space-y-2 p-4">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      ) : failed ? (
+        <div className="p-4">
+          <ErrorState error={failed.error} onRetry={() => void failed.refetch()} title="Transfers didn't load" />
+        </div>
+      ) : !transfers.length ? (
+        <EmptyState detail="Nothing is moving right now." framed={false} title="No transfers in progress" />
+      ) : (
+        <ul className="divide-y divide-border/50">
+          {transfers.slice(0, 6).map((transfer) => {
+            const Icon = transfer.direction === "in" ? ArrowDownToLine : ArrowUpFromLine;
+            return (
+              <li className="flex items-center gap-3 px-4 py-3" key={`${transfer.direction}-${transfer.id}`}>
+                <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-border bg-white/[0.03] text-mist">
+                  <Icon aria-hidden className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="num text-sm text-pearl">
+                    {transfer.direction === "in" ? "Deposit" : "Withdrawal"} · {formatAmount(transfer.amount)} {transfer.asset}
+                  </p>
+                  <p className="text-xs text-mist">
+                    {transfer.network} network · {shortDate(transfer.at)}
+                  </p>
+                </div>
+                <Badge tone={statusTone(transfer.status)}>{humanize(transfer.status)}</Badge>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/* ---- Live refresh -------------------------------------------------------- */
 
 function DashboardRealtimeBridge({ symbols, onMarketEvent }: Readonly<{ symbols: string[]; onMarketEvent: () => void }>) {
   return (
     <>
-      {symbols.map((symbol) => <MarketStreamBridge key={symbol} onMarketEvent={onMarketEvent} symbol={symbol} />)}
+      {symbols.map((symbol) => (
+        <MarketStreamBridge key={symbol} onMarketEvent={onMarketEvent} symbol={symbol} />
+      ))}
     </>
   );
 }
 
 function MarketStreamBridge({ symbol, onMarketEvent }: Readonly<{ symbol: string; onMarketEvent: () => void }>) {
+  // Tickers arrive every second; the overview only needs a refresh every few.
+  const throttled = useThrottled(onMarketEvent, 5000);
   useMarketStream(symbol, "ticker", (event) => {
-    if (event.type === "ticker") onMarketEvent();
+    if (event.type === "ticker") throttled();
   });
   return null;
 }
 
-function Sparkline({ values }: Readonly<{ values: number[] }>) {
-  if (values.length < 2) return <div className="h-12 rounded-sm bg-white/6" />;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const range = Math.max(max - min, Number.EPSILON);
+function useThrottled(callback: () => void, intervalMs: number) {
+  const last = useRef(0);
+  return useCallback(() => {
+    const now = Date.now();
+    if (now - last.current < intervalMs) return;
+    last.current = now;
+    callback();
+  }, [callback, intervalMs]);
+}
+
+function DashboardSkeleton() {
   return (
-    <div className="flex h-12 items-end gap-0.5 overflow-hidden rounded-sm bg-white/[0.035] px-1 py-1">
-      {values.slice(-36).map((value, index) => (
-        <span
-          className="flex-1 rounded-t-sm bg-cyan-300/45 transition group-hover:bg-cyan-200/70"
-          key={`${value}-${index}`}
-          style={{ height: `${18 + ((value - min) / range) * 82}%` }}
-        />
-      ))}
+    <div aria-busy="true" className="space-y-5" role="status">
+      <div className="panel-raised grid gap-6 rounded-xl p-6 lg:grid-cols-2">
+        <div className="space-y-4">
+          <Skeleton className="h-4 w-40" />
+          <Skeleton className="h-12 w-64" />
+          <Skeleton className="h-5 w-52" />
+        </div>
+        <div className="space-y-3">
+          <Skeleton className="h-3 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
+        </div>
+      </div>
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <Skeleton className="h-72 rounded-lg" />
+        <Skeleton className="h-72 rounded-lg" />
+      </div>
+      <span className="sr-only">Loading your overview</span>
     </div>
   );
-}
-
-function ChangePill({ value }: Readonly<{ value: number | null }>) {
-  if (value === null) return <Badge tone="info">—</Badge>;
-  return <Badge tone={value < 0 ? "danger" : "success"}>{`${value < 0 ? "" : "+"}${formatAmount(value, 2)}%`}</Badge>;
-}
-
-function PnlValue({ value }: Readonly<{ value: number | null }>) {
-  if (value === null) return <span>—</span>;
-  return <span className={cn("font-mono", value < 0 ? "text-red-300" : "text-emerald-300")}>{value < 0 ? "" : "+"}${formatAmount(value, 2)}</span>;
-}
-
-function Metric({ label, value }: Readonly<{ label: string; value: string }>) {
-  return (
-    <div className="rounded-md border border-border/70 bg-black/18 p-3">
-      <p className="text-micro font-semibold uppercase text-muted-foreground">{label}</p>
-      <p className="mt-1 font-mono text-sm text-foreground">{value}</p>
-    </div>
-  );
-}
-
-function humanizeEvent(value: string) {
-  return value.replaceAll("_", " ").replaceAll(".", " ").toLowerCase().replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-function activityTone(category: string) {
-  if (category === "TRADING") return "bg-cyan-300 shadow-glow-cyan";
-  if (category === "WALLET") return "bg-emerald-300";
-  return "bg-amber-300";
-}
-
-function allocationColor(index: number) {
-  return ["bg-cyan-300", "bg-emerald-300", "bg-amber-300", "bg-fuchsia-300", "bg-slate-300"][index % 5];
 }

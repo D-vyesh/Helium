@@ -19,9 +19,22 @@ bin/
 # Node / Next.js
 node_modules/
 .next/
+.next-mock/
 dist/
 coverage/
 
 # Logs
 *.log
 
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# JVM crash dumps
+hs_err_pid*
+replay_pid*
+
+# Design-review screenshots and Playwright output
+testing/e2e/screenshots/
+test-results/
+playwright-report/

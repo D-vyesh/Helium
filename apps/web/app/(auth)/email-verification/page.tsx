@@ -1,9 +1,11 @@
-import { Suspense } from "react";
 import { EmailVerificationForm } from "@/features/auth/components/auth-forms";
+import { Suspense } from "react";
+
+export const metadata = { title: "Verify email" };
 
 export default function EmailVerificationPage() {
   return (
-    <Suspense fallback={<main className="grid min-h-screen place-items-center p-6 text-foreground">Loading</main>}>
+    <Suspense>
       <EmailVerificationForm />
     </Suspense>
   );

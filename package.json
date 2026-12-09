@@ -9,8 +9,15 @@
     "typecheck": "npm --workspace apps/web run typecheck",
     "build": "npm --workspace apps/web run build",
     "web:dev": "npm --workspace apps/web run dev",
+    "web:mock": "node testing/e2e/dev-with-mock.mjs",
     "web:build": "npm --workspace apps/web run build",
     "web:lint": "npm --workspace apps/web run lint",
-    "web:typecheck": "npm --workspace apps/web run typecheck"
+    "web:typecheck": "npm --workspace apps/web run typecheck",
+    "test": "npm --workspace apps/web run test",
+    "test:e2e": "playwright test -c testing/e2e/playwright.config.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2"
   }
 }

@@ -2,26 +2,48 @@ import { cn } from "@/lib/utils/cn";
 import type { HTMLAttributes } from "react";
 
 const toneClass = {
-  neutral: "border-border bg-white/6 text-muted-foreground",
-  success: "border-emerald-400/25 bg-emerald-400/10 text-emerald-300",
-  danger: "border-red-400/25 bg-red-400/10 text-red-300",
-  warning: "border-amber-400/25 bg-amber-400/10 text-amber-200",
-  info: "border-cyan-400/25 bg-cyan-400/10 text-cyan-200"
+  neutral: "border-border bg-white/[0.04] text-mist",
+  success: "border-buy/30 bg-buy/10 text-buy",
+  danger: "border-sell/30 bg-sell/10 text-sell",
+  warning: "border-warning/30 bg-warning/10 text-warning",
+  info: "border-ion/30 bg-ion/10 text-ion"
 };
+
+export type BadgeTone = keyof typeof toneClass;
 
 export function Badge({
   className,
   tone = "neutral",
+  dot = false,
+  children,
   ...props
-}: HTMLAttributes<HTMLSpanElement> & { tone?: keyof typeof toneClass }) {
+}: HTMLAttributes<HTMLSpanElement> & { tone?: BadgeTone; dot?: boolean }) {
   return (
     <span
       className={cn(
-        "inline-flex h-6 items-center rounded-sm border px-2 text-micro font-semibold uppercase",
+        "inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-micro font-medium",
         toneClass[tone],
         className
       )}
       {...props}
-    />
+    >
+      {dot ? <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" /> : null}
+      {children}
+    </span>
   );
+}
+
+/** Maps backend status strings to a tone, so every table reads the same way. */
+export function statusTone(status: string | null | undefined): BadgeTone {
+  const value = String(status ?? "").toUpperCase();
+  if (["FILLED", "CONFIRMED", "POSTED", "SETTLED", "ACTIVE", "ENABLED", "SUCCESS", "CLEAN", "BROADCASTED", "OPEN", "LIVE"].includes(value)) {
+    return "success";
+  }
+  if (["REJECTED", "FAILED", "CANCELLED", "EXPIRED", "REVOKED", "DISCREPANCY", "HALTED", "SUSPENDED", "LOCKED", "HIGH", "CRITICAL"].includes(value)) {
+    return value === "CANCELLED" || value === "EXPIRED" ? "neutral" : "danger";
+  }
+  if (["PARTIALLY_FILLED", "PENDING", "REQUESTED", "DETECTED", "APPROVED", "STOP_PENDING", "AUCTION", "CANCEL_REQUESTED", "MEDIUM", "EMAIL_UNVERIFIED"].includes(value)) {
+    return "warning";
+  }
+  return "neutral";
 }

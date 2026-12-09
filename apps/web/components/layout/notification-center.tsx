@@ -1,28 +1,28 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
 import { heliumApi } from "@/lib/api/client";
 import type { ExchangeNotification } from "@/lib/api/types";
 import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils/cn";
-import { shortDate } from "@/lib/utils/format";
+import { humanize, shortDate } from "@/lib/utils/format";
 import { useNotificationStream } from "@/lib/ws/notification-stream";
+import * as Popover from "@radix-ui/react-popover";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { Bell, Check, CheckCheck, Trash2 } from "lucide-react";
+import { useMemo } from "react";
 
 const PAGE_SIZE = 50;
 
 export function NotificationCenter() {
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
   const unreadQuery = useQuery({ queryKey: queryKeys.notificationUnreadCount, queryFn: heliumApi.notificationUnreadCount });
   const notificationsQuery = useInfiniteQuery({
     queryKey: queryKeys.notifications,
     queryFn: ({ pageParam }) => heliumApi.notifications(pageParam, PAGE_SIZE),
     initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage) => lastPage.length === PAGE_SIZE ? lastPage[lastPage.length - 1]?.createdAt : undefined
+    getNextPageParam: (lastPage) => (lastPage.length === PAGE_SIZE ? lastPage[lastPage.length - 1]?.createdAt : undefined)
   });
 
   const refresh = () => {
@@ -40,65 +40,59 @@ export function NotificationCenter() {
     }
   });
 
-  const markRead = useMutation({
-    mutationFn: heliumApi.markNotificationRead,
-    onSuccess: refresh
-  });
-  const markAllRead = useMutation({
-    mutationFn: heliumApi.markAllNotificationsRead,
-    onSuccess: refresh
-  });
-  const remove = useMutation({
-    mutationFn: heliumApi.deleteNotification,
-    onSuccess: refresh
-  });
+  const markRead = useMutation({ mutationFn: heliumApi.markNotificationRead, onSuccess: refresh });
+  const markAllRead = useMutation({ mutationFn: heliumApi.markAllNotificationsRead, onSuccess: refresh });
+  const remove = useMutation({ mutationFn: heliumApi.deleteNotification, onSuccess: refresh });
 
   const notifications = useMemo(() => notificationsQuery.data?.pages.flat() ?? [], [notificationsQuery.data]);
   const grouped = useMemo(() => groupByDay(notifications), [notifications]);
   const unread = unreadQuery.data?.unread ?? 0;
 
   return (
-    <div className="relative">
-      <button
-        aria-label="Notifications"
-        className="relative inline-flex h-10 items-center gap-2 rounded-md border border-border bg-white/6 px-3 text-sm font-semibold text-foreground transition hover:bg-white/10"
-        onClick={() => setOpen((value) => !value)}
-        type="button"
+    <Popover.Root>
+      <Popover.Trigger
+        aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+        className="relative grid h-9 w-9 shrink-0 place-items-center rounded-md text-mist transition hover:bg-white/[0.06] hover:text-pearl"
       >
-        <BellIcon />
-        <span className="hidden md:inline">Alerts</span>
+        <Bell aria-hidden className="h-[1.125rem] w-[1.125rem]" />
         {unread > 0 ? (
-          <span className="absolute -right-1 -top-1 grid min-w-5 place-items-center rounded-full bg-red-400 px-1.5 text-[10px] font-bold text-white">
+          <span className="num absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-sell px-1 text-[0.625rem] font-semibold text-white">
             {unread > 99 ? "99+" : unread}
           </span>
         ) : null}
-      </button>
-      {open ? (
-        <div className="absolute right-0 z-50 mt-2 w-[min(440px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-border bg-slate-950 shadow-glow">
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          align="end"
+          className="glass z-50 flex max-h-[min(640px,calc(100dvh-6rem))] w-[min(420px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl animate-scale-in"
+          collisionPadding={12}
+          sideOffset={10}
+        >
           <div className="flex items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
             <div>
-              <p className="text-sm font-semibold text-foreground">Notifications</p>
-              <p className="text-xs text-muted-foreground">{status === "connected" ? "Live delivery connected" : "REST history active"}</p>
+              <p className="text-sm font-semibold text-pearl">Notifications</p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-mist">
+                <span className={cn("h-1.5 w-1.5 rounded-full", status === "connected" ? "bg-buy" : "bg-warning")} />
+                {status === "connected" ? "Live" : "Showing saved history"}
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <Badge tone={status === "connected" ? "success" : "warning"}>{status === "connected" ? "Live" : "Sync"}</Badge>
-              <Button disabled={!unread || markAllRead.isPending} onClick={() => markAllRead.mutate()} size="sm" type="button" variant="secondary">
-                Read all
-              </Button>
-            </div>
+            <Button disabled={!unread || markAllRead.isPending} onClick={() => markAllRead.mutate()} size="sm" variant="ghost">
+              <CheckCheck aria-hidden />
+              Mark all read
+            </Button>
           </div>
-          <div className="max-h-[70vh] overflow-auto p-3">
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {notificationsQuery.isLoading ? <LoadingState label="Loading notifications" /> : null}
             {notificationsQuery.isError ? (
-              <ErrorState title="Could not load notifications" error={notificationsQuery.error} onRetry={() => void notificationsQuery.refetch()} />
+              <ErrorState error={notificationsQuery.error} onRetry={() => void notificationsQuery.refetch()} title="Notifications didn't load" />
             ) : null}
             {!notificationsQuery.isLoading && !notificationsQuery.isError && !notifications.length ? (
-              <EmptyState title="No notifications yet" detail="Trading, account, security, and system events will appear here as they happen." />
+              <EmptyState framed={false} title="You're all caught up" detail="Fills, deposits, withdrawals and security events will show up here." />
             ) : null}
-            <div className="space-y-4">
-              {grouped.map((group) => (
-                <section className="space-y-2" key={group.day}>
-                  <p className="px-1 text-micro font-semibold uppercase text-muted-foreground">{group.day}</p>
+            {grouped.map((group) => (
+              <section key={group.day}>
+                <p className="px-2 pb-1 pt-3 text-micro font-medium text-mist/70">{group.day}</p>
+                <ul>
                   {group.items.map((notification) => (
                     <NotificationRow
                       key={notification.id}
@@ -107,24 +101,23 @@ export function NotificationCenter() {
                       onRead={() => markRead.mutate(notification.id)}
                     />
                   ))}
-                </section>
-              ))}
-            </div>
+                </ul>
+              </section>
+            ))}
             {notificationsQuery.hasNextPage ? (
               <Button
-                className="mt-3 w-full"
+                className="mt-2 w-full"
                 disabled={notificationsQuery.isFetchingNextPage}
                 onClick={() => void notificationsQuery.fetchNextPage()}
-                type="button"
                 variant="secondary"
               >
-                {notificationsQuery.isFetchingNextPage ? "Loading" : "Load more"}
+                {notificationsQuery.isFetchingNextPage ? "Loading" : "Load older"}
               </Button>
             ) : null}
           </div>
-        </div>
-      ) : null}
-    </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 
@@ -134,25 +127,29 @@ function NotificationRow({
   onDelete
 }: Readonly<{ notification: ExchangeNotification; onRead: () => void; onDelete: () => void }>) {
   return (
-    <article className={cn("rounded-md border border-border/70 bg-white/[0.035] p-3 text-sm", !notification.read && "border-cyan-300/30 bg-cyan-300/8")}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={categoryTone(notification.category)}>{notification.category}</Badge>
-            {!notification.read ? <Badge tone="info">Unread</Badge> : null}
-          </div>
-          <p className="mt-2 font-semibold text-foreground">{notification.title}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{notification.message}</p>
-          <p className="mt-2 text-micro uppercase text-muted-foreground">{shortDate(notification.createdAt)}</p>
-        </div>
-        <div className="flex shrink-0 flex-col gap-2">
-          {!notification.read ? (
-            <Button onClick={onRead} size="sm" type="button" variant="secondary">Read</Button>
-          ) : null}
-          <Button onClick={onDelete} size="sm" type="button" variant="ghost">Delete</Button>
-        </div>
+    <li className="group relative flex gap-3 rounded-md px-2 py-2.5 transition hover:bg-white/[0.04]">
+      <span
+        aria-hidden
+        className={cn("mt-1.5 h-2 w-2 shrink-0 rounded-full", notification.read ? "bg-transparent" : categoryDot(notification.category))}
+      />
+      <div className="min-w-0 flex-1">
+        <p className={cn("text-sm", notification.read ? "text-pearl/80" : "font-medium text-pearl")}>{notification.title}</p>
+        <p className="mt-0.5 text-xs text-mist">{notification.message}</p>
+        <p className="mt-1 text-[0.6875rem] text-mist/70">
+          {humanize(notification.category)} · {shortDate(notification.createdAt)}
+        </p>
       </div>
-    </article>
+      <div className="flex shrink-0 items-start gap-0.5 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+        {!notification.read ? (
+          <button aria-label="Mark as read" className="grid h-7 w-7 place-items-center rounded-sm text-mist hover:bg-white/[0.07] hover:text-pearl" onClick={onRead} type="button">
+            <Check aria-hidden className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+        <button aria-label="Delete notification" className="grid h-7 w-7 place-items-center rounded-sm text-mist hover:bg-sell/10 hover:text-sell" onClick={onDelete} type="button">
+          <Trash2 aria-hidden className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </li>
   );
 }
 
@@ -165,19 +162,10 @@ function groupByDay(notifications: ExchangeNotification[]) {
   return [...map.entries()].map(([day, items]) => ({ day, items }));
 }
 
-function categoryTone(category: string): "neutral" | "success" | "danger" | "warning" | "info" {
-  if (category === "TRADING" || category === "MARKET") return "info";
-  if (category === "SECURITY" || category === "ADMIN") return "warning";
-  if (category === "WALLET") return "success";
-  if (category === "SYSTEM") return "danger";
-  return "neutral";
-}
-
-function BellIcon() {
-  return (
-    <svg aria-hidden className="h-4 w-4" fill="none" viewBox="0 0 24 24">
-      <path d="M15 17h5l-1.4-1.4A2 2 0 0 1 18 14.2V11a6 6 0 1 0-12 0v3.2a2 2 0 0 1-.6 1.4L4 17h5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-      <path d="M9 17a3 3 0 0 0 6 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
-    </svg>
-  );
+function categoryDot(category: string) {
+  if (category === "TRADING" || category === "MARKET") return "bg-ion";
+  if (category === "SECURITY" || category === "ADMIN") return "bg-warning";
+  if (category === "WALLET") return "bg-buy";
+  if (category === "SYSTEM") return "bg-sell";
+  return "bg-mist";
 }

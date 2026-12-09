@@ -13,6 +13,8 @@ export const queryKeys = {
   notifications: ["notifications"] as const,
   notificationUnreadCount: ["notifications", "unread-count"] as const,
   priceAlerts: ["price-alerts"] as const,
+  apiKeys: ["api-keys"] as const,
+  backupCodes: ["auth", "backup-codes"] as const,
   preferences: ["preferences"] as const,
   markets: ["markets"] as const,
   market: (symbol: string) => ["market-data", "market", symbol] as const,
