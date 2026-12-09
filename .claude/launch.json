@@ -1,0 +1,22 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web:dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "web:dev"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "web:mock",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "testing/e2e/dev-with-mock.mjs"
+      ],
+      "port": 3100
+    }
+  ]
+}

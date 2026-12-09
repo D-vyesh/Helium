@@ -11,16 +11,11 @@ import {
 } from "lightweight-charts";
 import { useEffect, useRef } from "react";
 import type { CandleResponse } from "@/lib/api/types";
+import { chartColors } from "@/lib/theme/chart-colors";
 import { cn } from "@/lib/utils/cn";
+import { formatPrice } from "@/lib/utils/format";
 
-// Canvas colors mirroring the design tokens in app/globals.css
-// (lightweight-charts paints to canvas, so CSS variables are not usable here).
-const UP = "#17cf7f"; // --success
-const DOWN = "#ee4f59"; // --danger
-const UP_FADED = "rgba(23, 207, 127, 0.35)";
-const DOWN_FADED = "rgba(238, 79, 89, 0.35)";
-const GRID = "rgba(36, 43, 56, 0.6)"; // --border
-const TEXT = "#949fad"; // --muted-foreground
+const { up: UP, down: DOWN, upFaded: UP_FADED, downFaded: DOWN_FADED, grid: GRID, border: BORDER, text: TEXT } = chartColors;
 
 export function CandlestickChart({ candles, className }: Readonly<{ candles: CandleResponse[]; className?: string }>) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -36,14 +31,17 @@ export function CandlestickChart({ candles, className }: Readonly<{ candles: Can
       autoSize: true,
       layout: {
         background: { type: ColorType.Solid, color: "transparent" },
-        textColor: TEXT
+        textColor: TEXT,
+        // Canvas cannot read CSS variables; take the resolved IBM Plex family from the DOM.
+        fontFamily: getComputedStyle(containerRef.current).fontFamily
       },
       grid: {
         vertLines: { color: GRID },
         horzLines: { color: GRID }
       },
-      timeScale: { timeVisible: true, secondsVisible: false, borderColor: GRID },
-      rightPriceScale: { borderColor: GRID }
+      localization: { priceFormatter: (price: number) => formatPrice(price) },
+      timeScale: { timeVisible: true, secondsVisible: false, borderColor: BORDER },
+      rightPriceScale: { borderColor: BORDER }
     });
     const priceSeries = chart.addSeries(CandlestickSeries, {
       upColor: UP,
@@ -54,7 +52,9 @@ export function CandlestickChart({ candles, className }: Readonly<{ candles: Can
     });
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" },
-      priceScaleId: ""
+      priceScaleId: "",
+      lastValueVisible: false,
+      priceLineVisible: false
     });
     volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 

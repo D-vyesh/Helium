@@ -15,12 +15,6 @@ export const signupSchema = z.object({
   path: ["confirmPassword"]
 });
 
-export const registerSchema = z.object({
-  displayName: z.string().min(2).max(120),
-  email: z.string().email(),
-  password: z.string().min(12).max(200)
-});
-
 export const passwordResetSchema = z.object({
   email: z.string().email("Invalid email address")
 });
@@ -61,25 +55,4 @@ export const totpChallengeSchema = z.object({
 
 export const backupCodeSchema = z.object({
   backupCode: z.string().min(9, "Invalid backup code format")
-});
-
-const decimalString = z
-  .string()
-  .min(1, "Required")
-  .regex(/^\d+(\.\d+)?$/, "Must be a positive decimal number");
-
-export const orderEntrySchema = z.object({
-  side: z.enum(["BUY", "SELL"]),
-  type: z.literal("LIMIT"),
-  price: decimalString,
-  quantity: decimalString
-});
-
-// Mirrors WalletApiController.WithdrawalRequest (clientRequestId is generated on submit).
-export const withdrawalSchema = z.object({
-  asset: z.string().min(2).max(32),
-  network: z.string().min(2).max(40),
-  amount: decimalString,
-  destination: z.string().min(8).max(160),
-  memo: z.string().max(120).optional().or(z.literal(""))
 });

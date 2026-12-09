@@ -2,30 +2,68 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * HELIUM — Spectral Glass
+ * Dark, layered glass. Data panels get their gloss from a specular edge and a
+ * sheen gradient (no blur, so dense screens stay fast). Real backdrop blur is
+ * reserved for the shell, popovers and dialogs, and only when the user has not
+ * asked for reduced transparency.
+ */
+
 :root {
   color-scheme: dark;
-  --background: 220 35% 4%;
-  --foreground: 210 28% 96%;
-  --muted: 222 18% 12%;
-  --muted-foreground: 215 13% 63%;
-  --border: 218 22% 18%;
-  --input: 218 23% 15%;
-  --ring: 188 92% 52%;
-  --card: 220 26% 8%;
-  --card-foreground: 210 28% 96%;
-  --primary: 188 92% 52%;
-  --primary-foreground: 220 35% 4%;
-  --accent: 262 76% 66%;
-  --accent-foreground: 210 28% 96%;
-  --success: 154 80% 45%;
-  --danger: 356 82% 62%;
-  --warning: 42 92% 58%;
-  --radius-xl: 0.75rem;
-  --radius-lg: 0.5rem;
-  --radius-md: 0.375rem;
-  --radius-sm: 0.25rem;
-  --font-sans: "InterVariable", "SF Pro Display", "SF Pro Text", Inter, ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Berkeley Mono", "SFMono-Regular", ui-monospace, Menlo, monospace;
+
+  /* Base palette (HSL triplets) */
+  --canvas: 222 49% 5%; /* #070B14 */
+  --canvas-raised: 222 51% 9%; /* #0B1222 */
+  --pearl: 216 43% 95%; /* #EEF2F8 */
+  --mist: 216 18% 64%; /* #93A0B4 */
+  --ion: 207 100% 74%; /* #7CC4FF */
+  --buy: 159 66% 50%; /* #2BD49A */
+  --sell: 354 100% 68%; /* #FF5C6C */
+  --warn: 44 92% 63%; /* #F7C948 */
+
+  /* Semantic tokens (kept for compatibility with existing components) */
+  --background: var(--canvas);
+  --foreground: var(--pearl);
+  --muted: 221 30% 13%;
+  --muted-foreground: var(--mist);
+  --border: 221 26% 19%;
+  --input: 222 38% 8%;
+  --ring: var(--ion);
+  --card: 222 44% 8%;
+  --card-foreground: var(--pearl);
+  --primary: var(--ion);
+  --primary-foreground: 222 49% 7%;
+  --accent: 246 100% 65%;
+  --accent-foreground: var(--pearl);
+  --success: var(--buy);
+  --danger: var(--sell);
+  --warning: var(--warn);
+
+  /* Shape — radius follows hierarchy */
+  --radius-shell: 20px;
+  --radius-panel: 14px;
+  --radius-control: 10px;
+  --radius-inner: 6px;
+
+  /* Glass recipes */
+  --glass-tint: 222 45% 9%;
+  --edge: rgb(255 255 255 / 0.09);
+  --edge-strong: rgb(255 255 255 / 0.16);
+  --sheen: linear-gradient(180deg, rgb(150 170 210 / 0.075), rgb(150 170 210 / 0.025) 42%, rgb(150 170 210 / 0.012));
+
+  /* Helium emission spectrum (brand only) */
+  --spectrum: linear-gradient(
+    90deg,
+    #5a4bff 0%,
+    #3d8bff 18%,
+    #36d6e7 32%,
+    #5bf0a1 44%,
+    #f7c948 62%,
+    #ff5b5b 82%,
+    #a3123a 100%
+  );
 }
 
 * {
@@ -33,56 +71,38 @@
 }
 
 html {
-  background: hsl(var(--background));
+  background: hsl(var(--canvas));
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(circle at top left, hsl(188 92% 38% / 0.22), transparent 34rem),
-    radial-gradient(circle at 80% 10%, hsl(262 76% 55% / 0.18), transparent 32rem),
-    linear-gradient(135deg, hsl(220 35% 4%), hsl(228 32% 6%) 52%, hsl(210 38% 5%));
+  min-height: 100dvh;
   color: hsl(var(--foreground));
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  text-rendering: optimizeLegibility;
-}
-
-body::before {
-  position: fixed;
-  inset: 0;
-  z-index: -2;
-  pointer-events: none;
-  content: "";
+  background-color: hsl(var(--canvas));
   background-image:
-    linear-gradient(hsl(210 20% 100% / 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, hsl(210 20% 100% / 0.035) 1px, transparent 1px);
-  background-size: 56px 56px;
-  mask-image: linear-gradient(to bottom, black, transparent 78%);
-}
-
-body::after {
-  position: fixed;
-  inset: -20%;
-  z-index: -3;
-  pointer-events: none;
-  content: "";
-  background:
-    radial-gradient(circle at 20% 20%, hsl(188 92% 52% / 0.18), transparent 22rem),
-    radial-gradient(circle at 80% 28%, hsl(262 76% 66% / 0.16), transparent 24rem),
-    radial-gradient(circle at 45% 88%, hsl(154 80% 45% / 0.12), transparent 20rem);
-  filter: blur(24px);
-  animation: aurora-drift 22s ease-in-out infinite;
+    radial-gradient(1100px 560px at 12% -12%, rgb(61 139 255 / 0.11), transparent 62%),
+    radial-gradient(900px 520px at 100% -8%, rgb(90 75 255 / 0.09), transparent 60%),
+    radial-gradient(700px 420px at 50% 110%, rgb(54 214 231 / 0.05), transparent 60%),
+    linear-gradient(180deg, hsl(var(--canvas-raised)), hsl(var(--canvas)) 38rem);
+  background-attachment: fixed;
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "kern", "liga", "calt";
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 ::selection {
-  background: hsl(var(--primary) / 0.25);
+  background: hsl(var(--ion) / 0.28);
+  color: hsl(var(--pearl));
 }
 
 @layer base {
   :focus-visible {
-    outline: 2px solid hsl(var(--ring));
-    outline-offset: 3px;
+    outline: 2px solid hsl(var(--ion));
+    outline-offset: 2px;
   }
 
   button,
@@ -92,22 +112,139 @@ body::after {
   textarea {
     -webkit-tap-highlight-color: transparent;
   }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: hsl(var(--mist) / 0.18);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--mist) / 0.32);
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 @layer components {
-  .glass-panel {
-    border: 1px solid hsl(var(--border) / 0.86);
-    background:
-      linear-gradient(180deg, hsl(210 28% 100% / 0.085), hsl(210 28% 100% / 0.026)),
-      hsl(var(--card) / 0.72);
-    box-shadow: 0 18px 70px hsl(220 60% 2% / 0.42);
-    backdrop-filter: blur(22px) saturate(145%);
+  /* Data panel: glossy without blur. */
+  .panel {
+    position: relative;
+    border: 1px solid hsl(var(--border) / 0.9);
+    background: var(--sheen), hsl(var(--card));
+    box-shadow:
+      inset 0 1px 0 var(--edge),
+      0 1px 0 rgb(0 0 0 / 0.35),
+      0 18px 44px -24px rgb(0 0 0 / 0.75);
   }
 
-  .terminal-grid {
-    background-image:
-      linear-gradient(hsl(210 24% 100% / 0.04) 1px, transparent 1px),
-      linear-gradient(90deg, hsl(210 24% 100% / 0.04) 1px, transparent 1px);
-    background-size: 28px 28px;
+  /* Raised panel for heroes and key figures. */
+  .panel-raised {
+    position: relative;
+    border: 1px solid hsl(var(--border));
+    background:
+      linear-gradient(180deg, rgb(150 170 210 / 0.11), rgb(150 170 210 / 0.035) 46%, rgb(150 170 210 / 0.02)),
+      hsl(222 44% 9%);
+    box-shadow:
+      inset 0 1px 0 var(--edge-strong),
+      0 1px 0 rgb(0 0 0 / 0.4),
+      0 28px 64px -28px rgb(0 0 0 / 0.85);
+  }
+
+  /* Recessed well for inputs and inner groups. */
+  .well {
+    border: 1px solid hsl(var(--border) / 0.9);
+    background: hsl(var(--input));
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.45);
+  }
+
+  /*
+   * Real glass: shell, popovers, dialogs. Near-opaque by default; translucent
+   * with blur only when supported and transparency is welcome.
+   */
+  .glass {
+    border: 1px solid hsl(var(--border) / 0.9);
+    background: hsl(var(--glass-tint) / 0.97);
+    box-shadow:
+      inset 0 1px 0 var(--edge-strong),
+      0 24px 64px -24px rgb(0 0 0 / 0.85);
+  }
+
+  .spectrum-hairline {
+    background: var(--spectrum);
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .text-pretty {
+    text-wrap: pretty;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .glass {
+    background: hsl(var(--glass-tint) / 0.7);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    backdrop-filter: blur(22px) saturate(160%);
+  }
+}
+
+/* Users who ask for less transparency get solid glass. */
+@media (prefers-reduced-transparency: reduce) {
+  .glass {
+    background: hsl(var(--glass-tint) / 0.98);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border: 220 22% 42%;
+    --muted-foreground: 216 25% 80%;
+  }
+
+  .panel,
+  .panel-raised,
+  .glass {
+    background: hsl(var(--card));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

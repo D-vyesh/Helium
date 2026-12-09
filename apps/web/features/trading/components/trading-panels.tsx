@@ -1,441 +1,393 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
+import { Badge, statusTone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
-import { EmptyState, ErrorState, FieldError, LoadingState } from "@/components/ui/state";
+import { AmountInput, Field } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
+import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state";
+import { MetricRow } from "@/components/ui/stat";
 import { DataTable } from "@/components/ui/table";
-import { Toast } from "@/components/ui/toast";
-import { orderEntrySchema } from "@/features/auth/schemas";
-import { AssetList } from "@/features/wallet/components/wallet-panels";
+import { toast } from "@/components/ui/toast";
+import { pairLabel } from "@/features/market-data/hooks";
 import { heliumApi } from "@/lib/api/client";
 import { errorMessage } from "@/lib/api/errors";
-import type { Balance, OrderView } from "@/lib/api/types";
+import type { OrderType, OrderView, TradeRecord } from "@/lib/api/types";
 import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils/cn";
-import { formatAmount, shortDate } from "@/lib/utils/format";
-import { zodResolver } from "@hookform/resolvers/zod";
+import { formatAmount, formatFixed, formatPrice, humanize, shortDate } from "@/lib/utils/format";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
-import type { z } from "zod";
+import { Download } from "lucide-react";
+import { useState } from "react";
+import { parseDecimal } from "../order-math";
 
-type OrderEntryValues = z.infer<typeof orderEntrySchema>;
+/** Statuses where an order is still working (or about to be) and can be cancelled. */
+export const OPEN_STATUSES = ["STOP_PENDING", "RECEIVED", "VALIDATED", "FUNDS_RESERVED", "SENT_TO_MATCHING", "OPEN", "PARTIALLY_FILLED", "CANCEL_REQUESTED"];
 
-const OPEN_STATUSES = ["RECEIVED", "VALIDATED", "FUNDS_RESERVED", "SENT_TO_MATCHING", "OPEN", "PARTIALLY_FILLED", "CANCEL_REQUESTED"];
+const TYPE_LABELS: Record<OrderType, string> = { LIMIT: "Limit", MARKET: "Market", STOP_LIMIT: "Stop-limit", POST_ONLY: "Post-only" };
 
-export function OrderEntryForm({ market }: Readonly<{ market: string }>) {
-  const queryClient = useQueryClient();
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [toast, setToast] = useState<{ message: string; tone: "success" | "danger" } | null>(null);
-  const form = useForm<OrderEntryValues>({
-    resolver: zodResolver(orderEntrySchema),
-    defaultValues: { side: "BUY", type: "LIMIT", price: "", quantity: "" }
-  });
-  const values = form.watch();
-  const assets = parseMarket(market);
-  const balancesQuery = useQuery({ queryKey: queryKeys.balances, queryFn: heliumApi.balances });
-  const sideBalance = balanceForSide(balancesQuery.data ?? [], values.side, assets);
-  const previewQuery = useQuery({
-    queryKey: queryKeys.orderPreview(market, values.side, values.type, values.quantity, values.price),
-    queryFn: () =>
-      heliumApi.orderPreview({
-        market,
-        side: values.side,
-        type: values.type,
-        timeInForce: "GTC",
-        quantity: values.quantity,
-        price: values.price
-      }),
-    enabled: isPositiveDecimal(values.price) && isPositiveDecimal(values.quantity)
-  });
-  const mutation = useMutation({
-    mutationFn: (submitValues: OrderEntryValues) =>
-      heliumApi.placeOrder({
-        clientOrderId: crypto.randomUUID(),
-        market,
-        side: submitValues.side,
-        type: submitValues.type,
-        timeInForce: "GTC",
-        quantity: submitValues.quantity,
-        price: submitValues.price
-      }),
-    onSuccess: (response) => {
-      setConfirmOpen(false);
-      setToast({ message: `Order ${response.orderId} accepted.`, tone: "success" });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.openOrders });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.orderHistory });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.balances });
-    },
-    onError: (error) => setToast({ message: errorMessage(error), tone: "danger" })
-  });
-  const notional = numeric(values.price) * numeric(values.quantity);
-  const submitDisabled = mutation.isPending || !previewQuery.data;
+function SideText({ side }: Readonly<{ side: string }>) {
+  return <span className={cn("font-medium", side === "BUY" ? "text-buy" : "text-sell")}>{side === "BUY" ? "Buy" : "Sell"}</span>;
+}
 
-  const setQuantityPercent = (percent: number) => {
-    const price = numeric(values.price);
-    const available = sideBalance.available * percent;
-    const quantity = values.side === "BUY" ? (price > 0 ? available / price : 0) : available;
-    form.setValue("quantity", decimalInput(quantity, values.side === "BUY" ? 8 : 6), { shouldValidate: true });
-  };
-
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && confirmOpen) {
-        event.preventDefault();
-        setConfirmOpen(false);
-        return;
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-        event.preventDefault();
-        if (confirmOpen) {
-          if (!mutation.isPending && previewQuery.data) {
-            mutation.mutate(form.getValues());
-          }
-          return;
-        }
-        void form.handleSubmit(() => setConfirmOpen(true))();
-        return;
-      }
-      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
-        return;
-      }
-      if (event.key.toLowerCase() === "b") {
-        event.preventDefault();
-        form.setValue("side", "BUY", { shouldValidate: true });
-      }
-      if (event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        form.setValue("side", "SELL", { shouldValidate: true });
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmOpen, form, mutation, previewQuery.data]);
-
+function FillBar({ order }: Readonly<{ order: OrderView }>) {
+  const pct = order.quantity ? Math.min(100, (order.filledQuantity / order.quantity) * 100) : 0;
   return (
-    <>
-      <form className="glass-panel rounded-lg p-4" onSubmit={form.handleSubmit(() => setConfirmOpen(true))}>
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold">Order Entry</h2>
-          <Badge tone="info">{market}</Badge>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1 rounded-md border border-border bg-black/20 p-1" role="group" aria-label="Order side">
-          {(["BUY", "SELL"] as const).map((side) => (
-            <button
-              className={cn(
-                "h-9 rounded-sm text-sm font-semibold transition",
-                values.side === side ? (side === "BUY" ? "bg-emerald-400 text-slate-950" : "bg-red-400 text-slate-950") : "text-muted-foreground hover:bg-white/8"
-              )}
-              key={side}
-              type="button"
-              onClick={() => form.setValue("side", side, { shouldValidate: true })}
-            >
-              {side === "BUY" ? "Buy" : "Sell"}
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-3 grid grid-cols-2 gap-1 rounded-md border border-border bg-black/20 p-1">
-          <button className="h-8 rounded-sm bg-white/10 text-xs font-semibold text-foreground" type="button">Limit</button>
-          <button className="h-8 rounded-sm text-xs font-semibold text-muted-foreground opacity-50" disabled type="button">Market</button>
-        </div>
-        <div className="mt-2 grid grid-cols-4 gap-1">
-          {["Stop Limit", "IOC", "FOK", "Post Only"].map((mode) => (
-            <button className="h-7 rounded-sm border border-border/70 bg-black/18 text-micro font-semibold uppercase text-muted-foreground opacity-50" disabled key={mode} type="button">
-              {mode}
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-4 space-y-3">
-          <label className="block text-sm">
-            Price
-            <div className="mt-1 flex h-10 overflow-hidden rounded-md border border-border bg-black/20 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
-              <input className="min-w-0 flex-1 bg-transparent px-3 font-mono text-sm outline-none" inputMode="decimal" {...form.register("price")} />
-              <span className="grid w-16 place-items-center border-l border-border text-xs text-muted-foreground">{assets.quote}</span>
-            </div>
-            <FieldError message={form.formState.errors.price?.message} />
-          </label>
-          <label className="block text-sm">
-            Quantity
-            <div className="mt-1 flex h-10 overflow-hidden rounded-md border border-border bg-black/20 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
-              <input className="min-w-0 flex-1 bg-transparent px-3 font-mono text-sm outline-none" inputMode="decimal" {...form.register("quantity")} />
-              <span className="grid w-16 place-items-center border-l border-border text-xs text-muted-foreground">{assets.base}</span>
-            </div>
-            <FieldError message={form.formState.errors.quantity?.message} />
-          </label>
-        </div>
-
-        <div className="mt-3 grid grid-cols-5 gap-1">
-          {[0.25, 0.5, 0.75, 1].map((percent) => (
-            <Button key={percent} onClick={() => setQuantityPercent(percent)} size="sm" type="button" variant="secondary">
-              {Math.round(percent * 100)}%
-            </Button>
-          ))}
-          <Button onClick={() => setQuantityPercent(1)} size="sm" type="button" variant="secondary">Max</Button>
-        </div>
-
-        <div className="mt-4 space-y-2 rounded-md border border-border/70 bg-black/18 p-3 text-xs">
-          <MetricRow label={`Available ${sideBalance.asset}`} value={formatAmount(sideBalance.available)} />
-          <MetricRow label={`Locked ${sideBalance.asset}`} value={formatAmount(sideBalance.locked)} />
-          <MetricRow label="Order value" value={`${formatAmount(notional)} ${assets.quote}`} />
-          <MetricRow label="Estimated fee" value={previewQuery.data ? `${formatAmount(previewQuery.data.estimatedFee)} ${previewQuery.data.feeAsset}` : "Enter valid size"} />
-          <MetricRow label="Reserved" value={previewQuery.data ? `${formatAmount(previewQuery.data.reserveAmount)} ${previewQuery.data.reserveAsset}` : "Enter valid size"} />
-          <MetricRow label="Estimated total" value={previewQuery.data ? `${formatAmount(previewQuery.data.reserveAmount)} ${previewQuery.data.reserveAsset}` : "Enter valid size"} />
-          <p className="text-muted-foreground">Limit orders execute at the submitted price or better; market, stop, IOC, FOK, and post-only modes activate when backend support is enabled.</p>
-          {previewQuery.isError ? <p className="text-red-300">{errorMessage(previewQuery.error)}</p> : null}
-        </div>
-
-        <Button className="mt-4 w-full" disabled={submitDisabled} type="submit">
-          {mutation.isPending ? "Placing order" : `${values.side === "BUY" ? "Buy" : "Sell"} ${assets.base}`}
-        </Button>
-      </form>
-
-      <Dialog open={confirmOpen} title="Confirm Order" onClose={() => setConfirmOpen(false)}>
-        <div className="space-y-3 text-sm">
-          <MetricRow label="Market" value={market} />
-          <MetricRow label="Side" value={values.side} />
-          <MetricRow label="Price" value={`${values.price} ${assets.quote}`} />
-          <MetricRow label="Quantity" value={`${values.quantity} ${assets.base}`} />
-          <MetricRow label="Order value" value={`${formatAmount(notional)} ${assets.quote}`} />
-          {previewQuery.data ? (
-            <>
-              <MetricRow label="Estimated fee" value={`${formatAmount(previewQuery.data.estimatedFee)} ${previewQuery.data.feeAsset}`} />
-              <MetricRow label="Reserve required" value={`${formatAmount(previewQuery.data.reserveAmount)} ${previewQuery.data.reserveAsset}`} />
-            </>
-          ) : null}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button onClick={() => setConfirmOpen(false)} type="button" variant="secondary">Cancel</Button>
-            <Button disabled={mutation.isPending || !previewQuery.data} onClick={() => mutation.mutate(values)} type="button">
-              Confirm
-            </Button>
-          </div>
-        </div>
-      </Dialog>
-      <Toast message={toast?.message} tone={toast?.tone} />
-    </>
+    <span className="inline-flex items-center gap-2">
+      <span aria-hidden className="h-1 w-12 overflow-hidden rounded-full bg-white/[0.08]">
+        <span className="block h-full rounded-full bg-ion" style={{ width: `${pct}%` }} />
+      </span>
+      <span className="num text-xs text-mist">{pct.toFixed(0)}%</span>
+    </span>
   );
 }
 
-export function OpenOrders() {
+function useInvalidateTrading() {
   const queryClient = useQueryClient();
-  const [replaceOrder, setReplaceOrder] = useState<OrderView | null>(null);
-  const [replacement, setReplacement] = useState({ price: "", quantity: "" });
-  const [toast, setToast] = useState<{ message: string; tone: "success" | "danger" } | null>(null);
+  return () => {
+    for (const key of [queryKeys.openOrders, queryKeys.orderHistory, queryKeys.balances, queryKeys.dashboardPortfolio]) {
+      void queryClient.invalidateQueries({ queryKey: key });
+    }
+  };
+}
+
+/* ---- Open orders --------------------------------------------------------- */
+
+export function OpenOrdersTable({ market, compact = false, allowEdit = !compact }: Readonly<{ market?: string; compact?: boolean; allowEdit?: boolean }>) {
+  const invalidate = useInvalidateTrading();
   const query = useQuery({ queryKey: queryKeys.openOrders, queryFn: heliumApi.openOrders });
+  const [editing, setEditing] = useState<OrderView | null>(null);
+  const [cancelling, setCancelling] = useState<Set<string>>(new Set());
+
   const cancel = useMutation({
-    mutationFn: heliumApi.cancelOrder,
-    onSuccess: () => {
-      setToast({ message: "Cancellation requested.", tone: "success" });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.openOrders });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.orderHistory });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.balances });
-    },
-    onError: (error) => setToast({ message: errorMessage(error), tone: "danger" })
-  });
-  const replace = useMutation({
-    mutationFn: async () => {
-      if (!replaceOrder) return undefined;
-      await heliumApi.cancelOrder(replaceOrder.id);
-      return heliumApi.placeOrder({
-        clientOrderId: crypto.randomUUID(),
-        market: replaceOrder.marketSymbol,
-        side: replaceOrder.side,
-        type: "LIMIT",
-        timeInForce: replaceOrder.timeInForce,
-        quantity: replacement.quantity,
-        price: replacement.price
+    mutationFn: (id: string) => heliumApi.cancelOrder(id),
+    onMutate: (id) => setCancelling((current) => new Set(current).add(id)),
+    onSuccess: () => toast("Cancellation requested", "success"),
+    onError: (error) => toast(errorMessage(error), "danger"),
+    onSettled: (_data, _error, id) => {
+      setCancelling((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
       });
-    },
-    onSuccess: () => {
-      setReplaceOrder(null);
-      setToast({ message: "Replacement order submitted.", tone: "success" });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.openOrders });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.orderHistory });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.balances });
-    },
-    onError: (error) => setToast({ message: errorMessage(error), tone: "danger" })
+      invalidate();
+    }
   });
 
-  if (query.isLoading) return <LoadingState label="Loading orders" />;
-  if (query.isError) return <ErrorState title="Could not load orders" error={query.error} onRetry={() => void query.refetch()} />;
-  const open = (query.data ?? []).filter((order) => OPEN_STATUSES.includes(order.status));
-  if (!open.length) return <EmptyState title="No open orders" />;
+  const cancelAll = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(ids.map((id) => heliumApi.cancelOrder(id)));
+      return results.filter((result) => result.status === "rejected").length;
+    },
+    onSuccess: (failed, ids) => {
+      if (failed) toast(`${ids.length - failed} of ${ids.length} cancellations requested. Try the rest again.`, "danger");
+      else toast(`${ids.length === 1 ? "Cancellation" : `${ids.length} cancellations`} requested`, "success");
+      invalidate();
+    }
+  });
+
+  if (query.isLoading) return <LoadingState label="Loading open orders" rows={compact ? 2 : 3} />;
+  if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Open orders are unavailable" />;
+
+  const orders = (query.data ?? [])
+    .filter((order) => OPEN_STATUSES.includes(order.status))
+    .filter((order) => !market || order.marketSymbol === market)
+    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+
+  if (!orders.length) {
+    return (
+      <EmptyState
+        detail={market ? `Orders you place on ${pairLabel(market)} show up here until they fill or you cancel them.` : "Orders you place show up here until they fill or you cancel them."}
+        framed={!compact}
+        title="No open orders"
+      />
+    );
+  }
+
+  const cancellable = orders.filter((order) => order.status !== "CANCEL_REQUESTED").map((order) => order.id);
 
   return (
-    <>
+    <div className="space-y-3">
+      {cancellable.length > 1 ? (
+        <div className="flex justify-end">
+          <Button disabled={cancelAll.isPending} onClick={() => cancelAll.mutate(cancellable)} size="sm" variant="ghost">
+            {cancelAll.isPending ? "Cancelling…" : `Cancel all ${cancellable.length}`}
+          </Button>
+        </div>
+      ) : null}
       <DataTable
-        columns={["Market", "Side", "Price", "Quantity", "Filled", "Remaining", "Avg", "Status", "Action"]}
-        rows={open.map((order) => [
-          order.marketSymbol,
-          order.side,
-          formatAmount(order.limitPrice),
+        caption="Open orders"
+        columns={[
+          "Date",
+          "Pair",
+          "Type",
+          "Side",
+          { label: "Price", align: "right" },
+          { label: "Amount", align: "right" },
+          "Filled",
+          "Status",
+          { label: <span className="sr-only">Actions</span>, align: "right" }
+        ]}
+        dense={compact}
+        framed={!compact}
+        minWidth={820}
+        rowKey={(index) => orders[index].id}
+        rows={orders.map((order) => [
+          <span className="text-mist" key="date">
+            {shortDate(order.createdAt)}
+          </span>,
+          pairLabel(order.marketSymbol),
+          <span key="type">
+            {TYPE_LABELS[order.orderType] ?? humanize(order.orderType)}
+            <span className="ml-1.5 text-xs text-mist">{order.timeInForce}</span>
+          </span>,
+          <SideText key="side" side={order.side} />,
+          order.limitPrice !== null ? formatPrice(order.limitPrice) : <span className="text-mist">Market</span>,
           formatAmount(order.quantity),
-          formatAmount(order.filledQuantity),
-          formatAmount(order.remainingQuantity),
-          formatAmount(order.averageExecutionPrice),
-          <Badge key="status" tone={order.status === "OPEN" ? "success" : "warning"}>{order.status}</Badge>,
-          <div className="flex gap-2" key={order.id}>
-            <Button disabled={cancel.isPending} onClick={() => cancel.mutate(order.id)} size="sm" type="button" variant="secondary">Cancel</Button>
+          <FillBar key="fill" order={order} />,
+          <Badge key="status" tone={statusTone(order.status)}>
+            {order.status === "STOP_PENDING" ? "Waiting for trigger" : humanize(order.status)}
+          </Badge>,
+          <span className="flex justify-end gap-1.5" key="actions">
+            {allowEdit && order.limitPrice !== null && order.status !== "CANCEL_REQUESTED" ? (
+              <Button onClick={() => setEditing(order)} size="sm" variant="ghost">
+                Edit
+              </Button>
+            ) : null}
             <Button
-              disabled={cancel.isPending || replace.isPending}
-              onClick={() => {
-                setReplaceOrder(order);
-                setReplacement({ price: String(order.limitPrice ?? ""), quantity: String(order.remainingQuantity || order.quantity) });
-              }}
+              disabled={order.status === "CANCEL_REQUESTED" || cancelling.has(order.id)}
+              onClick={() => cancel.mutate(order.id)}
               size="sm"
-              type="button"
               variant="secondary"
             >
-              Replace
+              {order.status === "CANCEL_REQUESTED" || cancelling.has(order.id) ? "Cancelling…" : "Cancel"}
+              <span className="sr-only">
+                {" "}
+                {order.side === "BUY" ? "buy" : "sell"} order for {formatAmount(order.quantity)} {pairLabel(order.marketSymbol)}
+              </span>
             </Button>
-          </div>
+          </span>
         ])}
       />
-      <Dialog open={Boolean(replaceOrder)} title="Replace Order" onClose={() => setReplaceOrder(null)}>
-        <div className="space-y-3 text-sm">
-          <MetricRow label="Existing order" value={replaceOrder ? `${replaceOrder.side} ${replaceOrder.marketSymbol}` : ""} />
-          <label className="block">
-            Price
-            <input className="mt-1 h-10 w-full rounded-md border border-border bg-black/20 px-3 font-mono text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" value={replacement.price} onChange={(event) => setReplacement((current) => ({ ...current, price: event.target.value }))} />
-          </label>
-          <label className="block">
-            Quantity
-            <input className="mt-1 h-10 w-full rounded-md border border-border bg-black/20 px-3 font-mono text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20" value={replacement.quantity} onChange={(event) => setReplacement((current) => ({ ...current, quantity: event.target.value }))} />
-          </label>
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setReplaceOrder(null)} type="button" variant="secondary">Cancel</Button>
-            <Button disabled={replace.isPending || !isPositiveDecimal(replacement.price) || !isPositiveDecimal(replacement.quantity)} onClick={() => replace.mutate()} type="button">Submit replacement</Button>
-          </div>
-        </div>
-      </Dialog>
-      <Toast message={toast?.message} tone={toast?.tone} />
-    </>
-  );
-}
-
-export function OrderHistory() {
-  const query = useQuery({ queryKey: queryKeys.orderHistory, queryFn: heliumApi.orderHistory });
-  if (query.isLoading) return <LoadingState label="Loading order history" />;
-  if (query.isError) return <ErrorState title="Could not load order history" error={query.error} onRetry={() => void query.refetch()} />;
-  if (!query.data?.length) return <EmptyState title="No order history" />;
-  return (
-    <DataTable
-      columns={["Market", "Side", "Type", "Price", "Quantity", "Filled", "Remaining", "Avg", "TIF", "Status", "Updated"]}
-      rows={query.data.map((order) => [
-        order.marketSymbol,
-        order.side,
-        order.orderType,
-        formatAmount(order.limitPrice),
-        formatAmount(order.quantity),
-        formatAmount(order.filledQuantity),
-        formatAmount(order.remainingQuantity),
-        formatAmount(order.averageExecutionPrice),
-        order.timeInForce,
-        order.status,
-        shortDate(order.updatedAt)
-      ])}
-    />
-  );
-}
-
-export function TradeHistory() {
-  const query = useQuery({ queryKey: queryKeys.trades, queryFn: heliumApi.tradeHistory });
-  if (query.isLoading) return <LoadingState label="Loading trade history" />;
-  if (query.isError) return <ErrorState title="Could not load trade history" error={query.error} onRetry={() => void query.refetch()} />;
-  if (!query.data?.length) return <EmptyState title="No trade history" />;
-  return (
-    <DataTable
-      columns={["Market", "Side", "Price", "Quantity", "Fee", "Time"]}
-      rows={query.data.map((trade) => [
-        trade.market,
-        trade.side,
-        formatAmount(trade.price),
-        formatAmount(trade.quantity),
-        formatAmount(trade.fee),
-        shortDate(trade.time)
-      ])}
-    />
-  );
-}
-
-export function BalancesPanel() {
-  return (
-    <section className="space-y-3">
-      <h2 className="text-sm font-semibold text-muted-foreground">Balances</h2>
-      <AssetList />
-    </section>
-  );
-}
-
-export function PositionSummary() {
-  const portfolioQuery = useQuery({ queryKey: queryKeys.dashboardPortfolio, queryFn: heliumApi.dashboardPortfolio });
-  const tradesQuery = useQuery({ queryKey: queryKeys.trades, queryFn: heliumApi.tradeHistory });
-  if (portfolioQuery.isLoading) return <LoadingState label="Loading portfolio" />;
-  if (portfolioQuery.isError) return <ErrorState title="Could not load portfolio" error={portfolioQuery.error} onRetry={() => void portfolioQuery.refetch()} />;
-  const portfolio = portfolioQuery.data;
-  if (!portfolio) return <EmptyState title="No portfolio data" />;
-  const lockedAssets = portfolio.assets.filter((asset) => asset.locked > 0).length;
-  const recentTrade = tradesQuery.data?.[0];
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Portfolio</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3 text-sm">
-        <MetricRow label="Portfolio value" value={`${formatAmount(portfolio.totalValue, 2)} USDT`} />
-        <MetricRow label="Daily change" value={`${formatAmount(portfolio.dailyChange, 2)} USDT`} />
-        <MetricRow label="Assets" value={String(portfolio.assetCount)} />
-        <MetricRow label="Locked assets" value={String(lockedAssets)} />
-        <MetricRow label="Recent activity" value={recentTrade ? `${recentTrade.side} ${recentTrade.market} @ ${formatAmount(recentTrade.price)}` : "No trades yet"} />
-      </CardContent>
-    </Card>
-  );
-}
-
-function MetricRow({ label, value }: Readonly<{ label: string; value: string }>) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="text-right font-mono text-slate-200">{value}</span>
+      <EditOrderDialog onClose={() => setEditing(null)} order={editing} />
     </div>
   );
 }
 
-function parseMarket(symbol: string) {
-  if (symbol.endsWith("USDT")) {
-    return { base: symbol.slice(0, -4), quote: "USDT" };
+/**
+ * Orders can't be amended in place, so editing cancels the order and places a
+ * new one with the same side and time in force. We say so before it happens.
+ */
+function EditOrderDialog({ order, onClose }: Readonly<{ order: OrderView | null; onClose: () => void }>) {
+  const invalidate = useInvalidateTrading();
+  const [price, setPrice] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [lastOrderId, setLastOrderId] = useState<string | null>(null);
+  if (order && order.id !== lastOrderId) {
+    setLastOrderId(order.id);
+    setPrice(String(order.limitPrice ?? ""));
+    setQuantity(String(order.remainingQuantity || order.quantity));
   }
-  const [base = symbol, quote = "USDT"] = symbol.split("-");
-  return { base, quote };
+
+  const replace = useMutation({
+    mutationFn: async () => {
+      if (!order) return;
+      await heliumApi.cancelOrder(order.id);
+      await heliumApi.placeOrder({
+        clientOrderId: crypto.randomUUID(),
+        market: order.marketSymbol,
+        side: order.side,
+        type: order.orderType === "POST_ONLY" ? "POST_ONLY" : "LIMIT",
+        timeInForce: order.timeInForce,
+        quantity: quantity.trim(),
+        price: price.trim()
+      });
+    },
+    onSuccess: () => {
+      toast("Order updated", "success");
+      invalidate();
+      onClose();
+    },
+    onError: (error) => {
+      invalidate();
+      toast(errorMessage(error), "danger");
+    }
+  });
+
+  const valid = Boolean(parseDecimal(price)) && Boolean(parseDecimal(quantity));
+  return (
+    <Dialog
+      description={order ? `${order.side === "BUY" ? "Buy" : "Sell"} ${pairLabel(order.marketSymbol)}` : undefined}
+      footer={
+        <>
+          <Button onClick={onClose} variant="secondary">
+            Keep order
+          </Button>
+          <Button disabled={!valid || replace.isPending} onClick={() => replace.mutate()}>
+            {replace.isPending ? "Updating…" : "Update order"}
+          </Button>
+        </>
+      }
+      onClose={onClose}
+      open={Boolean(order)}
+      size="sm"
+      title="Edit order"
+    >
+      {order ? (
+        <div className="space-y-4">
+          <Field label="Price">
+            <AmountInput onChange={(event) => setPrice(event.target.value)} unit={pairLabel(order.marketSymbol).split("/")[1]} value={price} />
+          </Field>
+          <Field label="Amount">
+            <AmountInput onChange={(event) => setQuantity(event.target.value)} value={quantity} />
+          </Field>
+          <MetricRow label="Already filled" value={formatAmount(order.filledQuantity)} />
+          <Notice tone="info">Updating cancels this order and places a new one, so it joins the back of the queue at its price.</Notice>
+          {replace.isError ? <Notice tone="danger">{errorMessage(replace.error)} Check your open orders before trying again.</Notice> : null}
+        </div>
+      ) : null}
+    </Dialog>
+  );
 }
 
-function balanceForSide(balances: Balance[], side: "BUY" | "SELL", assets: { base: string; quote: string }) {
-  const asset = side === "BUY" ? assets.quote : assets.base;
-  const balance = balances.find((item) => item.asset === asset);
-  return { asset, available: balance?.available ?? 0, locked: balance?.locked ?? 0 };
+/* ---- Order history ------------------------------------------------------- */
+
+export function OrderHistoryTable({ market, compact = false }: Readonly<{ market?: string; compact?: boolean }>) {
+  const query = useQuery({ queryKey: queryKeys.orderHistory, queryFn: heliumApi.orderHistory });
+  if (query.isLoading) return <LoadingState label="Loading order history" rows={compact ? 2 : 3} />;
+  if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Order history is unavailable" />;
+  const orders = (query.data ?? [])
+    .filter((order) => !market || order.marketSymbol === market)
+    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+    .slice(0, compact ? 50 : 500);
+  if (!orders.length) return <EmptyState detail="Every order you place is listed here, including cancelled ones." framed={!compact} title="No orders yet" />;
+  return (
+    <DataTable
+      caption="Order history"
+      columns={[
+        "Date",
+        "Pair",
+        "Type",
+        "Side",
+        { label: "Price", align: "right" },
+        { label: "Avg. fill", align: "right" },
+        { label: "Amount", align: "right" },
+        { label: "Filled", align: "right" },
+        "Status"
+      ]}
+      dense={compact}
+      framed={!compact}
+      minWidth={860}
+      rowKey={(index) => orders[index].id}
+      rows={orders.map((order) => [
+        <span className="text-mist" key="date">
+          {shortDate(order.updatedAt)}
+        </span>,
+        pairLabel(order.marketSymbol),
+        TYPE_LABELS[order.orderType] ?? humanize(order.orderType),
+        <SideText key="side" side={order.side} />,
+        order.limitPrice !== null ? formatPrice(order.limitPrice) : <span className="text-mist">Market</span>,
+        formatPrice(order.averageExecutionPrice),
+        formatAmount(order.quantity),
+        formatAmount(order.filledQuantity),
+        <Badge key="status" tone={statusTone(order.status)}>
+          {humanize(order.status)}
+        </Badge>
+      ])}
+    />
+  );
 }
 
-function numeric(value: string | number | null | undefined) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+/* ---- Trade history ------------------------------------------------------- */
+
+export function TradeHistoryTable({ market, compact = false }: Readonly<{ market?: string; compact?: boolean }>) {
+  const query = useQuery({ queryKey: queryKeys.trades, queryFn: heliumApi.tradeHistory });
+  if (query.isLoading) return <LoadingState label="Loading trade history" rows={compact ? 2 : 3} />;
+  if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Trade history is unavailable" />;
+  const trades = (query.data ?? []).filter((trade) => !market || trade.market === market).sort((left, right) => Date.parse(right.time) - Date.parse(left.time));
+  if (!trades.length) return <EmptyState detail="When one of your orders fills, the fill appears here with its price and fee." framed={!compact} title="No trades yet" />;
+  return (
+    <div className="space-y-3">
+      {!compact ? (
+        <div className="flex justify-end">
+          <Button onClick={() => downloadTradesCsv(trades)} size="sm" variant="secondary">
+            <Download aria-hidden className="h-4 w-4" />
+            Download CSV
+          </Button>
+        </div>
+      ) : null}
+      <DataTable
+        caption="Trade history"
+        columns={["Date", "Pair", "Side", { label: "Price", align: "right" }, { label: "Amount", align: "right" }, { label: "Value", align: "right" }, { label: "Fee", align: "right" }]}
+        dense={compact}
+        framed={!compact}
+        minWidth={720}
+        rowKey={(index) => trades[index].executionId}
+        rows={(compact ? trades.slice(0, 50) : trades).map((trade) => [
+          <span className="text-mist" key="date">
+            {shortDate(trade.time)}
+          </span>,
+          pairLabel(trade.market),
+          <SideText key="side" side={String(trade.side)} />,
+          formatPrice(trade.price),
+          formatAmount(trade.quantity),
+          formatFixed(trade.price * trade.quantity, 2),
+          formatAmount(trade.fee)
+        ])}
+      />
+    </div>
+  );
 }
 
-function isTypingTarget(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
+function downloadTradesCsv(trades: TradeRecord[]) {
+  const header = ["time", "market", "side", "price", "quantity", "fee", "execution_id"];
+  const lines = trades.map((trade) => [trade.time, trade.market, trade.side, trade.price, trade.quantity, trade.fee, trade.executionId].map((cell) => JSON.stringify(cell ?? "")).join(","));
+  const url = URL.createObjectURL(new Blob([[header.join(","), ...lines].join("\n")], { type: "text/csv" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "helium-trades.csv";
+  anchor.click();
+  URL.revokeObjectURL(url);
 }
 
-function isPositiveDecimal(value: string) {
-  return numeric(value) > 0;
+/* ---- Balances ------------------------------------------------------------ */
+
+export function BalancesTable({ compact = false }: Readonly<{ compact?: boolean }>) {
+  const query = useQuery({ queryKey: queryKeys.balances, queryFn: heliumApi.balances });
+  if (query.isLoading) return <LoadingState label="Loading balances" rows={2} />;
+  if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Balances are unavailable" />;
+  const balances = (query.data ?? []).filter((balance) => balance.available > 0 || balance.locked > 0);
+  if (!balances.length) return <EmptyState detail="Deposit funds to start trading." framed={!compact} title="No balances yet" />;
+  return (
+    <DataTable
+      caption="Balances"
+      columns={["Asset", { label: "Available", align: "right" }, { label: "In orders", align: "right" }, { label: "Total", align: "right" }]}
+      dense={compact}
+      framed={!compact}
+      minWidth={480}
+      rowKey={(index) => balances[index].asset}
+      rows={balances.map((balance) => [
+        <span className="font-medium text-pearl" key="asset">
+          {balance.asset}
+        </span>,
+        formatAmount(balance.available),
+        formatAmount(balance.locked),
+        formatAmount(balance.available + balance.locked)
+      ])}
+    />
+  );
 }
 
-function decimalInput(value: number, maxFractionDigits: number) {
-  if (!Number.isFinite(value) || value <= 0) return "";
-  return value.toFixed(maxFractionDigits).replace(/\.?0+$/, "");
+/* ---- Page-level exports (Orders pages) ----------------------------------- */
+
+export function OpenOrders() {
+  return <OpenOrdersTable />;
+}
+
+export function OrderHistory() {
+  return <OrderHistoryTable />;
+}
+
+export function TradeHistory() {
+  return <TradeHistoryTable />;
 }

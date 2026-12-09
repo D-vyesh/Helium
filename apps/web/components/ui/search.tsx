@@ -1,16 +1,14 @@
 import { cn } from "@/lib/utils/cn";
+import { Search as SearchIcon } from "lucide-react";
 import type { InputHTMLAttributes } from "react";
+import { inputClass } from "./input";
 
-export function Search({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+export function Search({ className, "aria-label": ariaLabel = "Search", ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label className={cn("relative block", className)}>
-      <span className="sr-only">Search</span>
-      <span aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">/</span>
-      <input
-        className="h-10 w-full rounded-md border border-border bg-black/20 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground transition focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-        type="search"
-        {...props}
-      />
+      <span className="sr-only">{ariaLabel}</span>
+      <SearchIcon aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-mist" />
+      <input className={cn(inputClass, "pl-9")} type="search" {...props} />
     </label>
   );
 }

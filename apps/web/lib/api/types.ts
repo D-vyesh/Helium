@@ -29,10 +29,13 @@ export type UserRole =
 export type UserAccountStatus = "EMAIL_UNVERIFIED" | "ACTIVE" | "LOCKED" | "SUSPENDED" | "CLOSED";
 
 export type OrderSide = "BUY" | "SELL";
-export type OrderType = "MARKET" | "LIMIT";
+/** trading OrderType enum: MARKET, LIMIT, STOP_LIMIT, POST_ONLY */
+export type OrderType = "MARKET" | "LIMIT" | "STOP_LIMIT" | "POST_ONLY";
 export type TimeInForce = "GTC" | "IOC" | "FOK" | "DAY";
 
 export type OrderStatus =
+  | "STOP_PENDING"
+  | "SUSPICIOUS"
   | "RECEIVED"
   | "VALIDATED"
   | "FUNDS_RESERVED"
@@ -485,7 +488,10 @@ export type PlaceOrderBody = {
   type: OrderType;
   timeInForce: TimeInForce;
   quantity: string;
-  price: string;
+  /** Limit price; for MARKET BUY it is the protection price that caps the reserve. */
+  price?: string;
+  /** Trigger price for STOP_LIMIT. */
+  stopPrice?: string;
 };
 
 /** TradingApiController.OrderResponse */
@@ -497,7 +503,7 @@ export type OrderPreviewBody = {
   type: OrderType;
   timeInForce: TimeInForce;
   quantity: string;
-  price: string;
+  price?: string;
 };
 
 export type OrderPreviewResponse = {
@@ -584,6 +590,46 @@ export type ReconciliationReport = {
   scope: string;
   difference: number;
   createdAt: string;
+};
+
+// ---- API keys (ApiKeyController) ----
+
+export type ApiKeyScope = "read" | "trade" | "withdraw" | string;
+
+/** ApiKeyService.ApiKeyView — scopes and ipAllowlist are comma-separated strings */
+export type ApiKeyView = {
+  keyId: string;
+  label: string;
+  scopes: string;
+  ipAllowlist: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  revokedAt: string | null;
+  secretVersion: string;
+  rotatedFromKeyId: string | null;
+};
+
+export type CreateApiKeyBody = {
+  label: string;
+  ipAllowlist?: string[];
+  scopes?: ApiKeyScope[];
+};
+
+/** ApiKeyController.CreateApiKeyResponse — the secret is shown exactly once */
+export type CreatedApiKey = {
+  keyId: string;
+  secret: string;
+  scopes: string[];
+  expiresAt: string | null;
+};
+
+// ---- Withdrawal authorization (WalletApiController) ----
+
+export type WithdrawalAuthorizationView = {
+  withdrawalId: string;
+  emailConfirmed: boolean;
+  mfaConfirmed: boolean;
+  emailExpiresAt: string | null;
 };
 
 /** ApiReadService.ReconciliationDiscrepancyDto */

@@ -1,7 +1,6 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/state";
 import { useAuthStore } from "@/features/auth/store";
@@ -13,6 +12,9 @@ import { formatAmount, shortDate } from "@/lib/utils/format";
 import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { canUseAdmin } from "@/lib/auth/roles";
+import { isTypingTarget } from "@/lib/utils/dom";
+import { Search as SearchIcon } from "lucide-react";
 
 type CommandGroup = "Market" | "Page" | "Setting" | "Order" | "Portfolio" | "Help" | "Admin" | "Alert" | "Recent";
 
@@ -27,25 +29,27 @@ type CommandItem = {
   tone?: "neutral" | "success" | "danger" | "warning" | "info";
 };
 
-const ADMIN_ROLES = ["ADMIN", "TREASURY_ADMIN", "SECURITY_ADMIN", "COMPLIANCE_OFFICER", "AUDITOR", "RISK_MANAGER"];
 
 const PAGE_COMMANDS: CommandItem[] = [
-  command("page-dashboard", "Page", "Dashboard", "Portfolio, watchlist, activity, and exchange health", "/dashboard", ["home", "portfolio", "watchlist"]),
+  command("page-dashboard", "Page", "Overview", "Portfolio, watchlist, activity, and exchange health", "/dashboard", ["home", "dashboard", "portfolio", "watchlist"]),
   command("page-markets", "Page", "Markets", "Live spot instruments and market data", "/markets", ["spot", "symbols", "prices"]),
-  command("page-trade", "Page", "Trading Terminal", "Chart, order book, order entry, and execution history", "/trade", ["buy", "sell", "orders"]),
+  command("page-trade", "Page", "Trade", "Chart, order book, order entry, and execution history", "/trade", ["buy", "sell", "orders", "terminal"]),
+  command("page-convert", "Page", "Convert", "Swap one asset for another at the market price", "/convert", ["swap", "exchange", "convert"]),
   command("page-wallet", "Page", "Wallet", "Balances, deposits, and withdrawals", "/wallet", ["balances", "assets"]),
-  command("page-open-orders", "Page", "Open Orders", "Working orders awaiting fills or cancellation", "/orders/open", ["active orders"]),
-  command("page-order-history", "Page", "Order History", "Submitted, filled, cancelled, and rejected orders", "/orders/history", ["orders"]),
-  command("page-trade-history", "Page", "Trade History", "Executed trades and fees", "/trades/history", ["fills", "executions"]),
+  command("page-open-orders", "Page", "Open orders", "Working orders awaiting fills or cancellation", "/orders/open", ["active orders"]),
+  command("page-order-history", "Page", "Order history", "Submitted, filled, cancelled, and rejected orders", "/orders/history", ["orders"]),
+  command("page-trade-history", "Page", "Trade history", "Executed trades and fees", "/trades/history", ["fills", "executions"]),
   command("page-settings", "Page", "Settings", "Security, sessions, MFA, password, and price alerts", "/settings", ["security", "mfa", "password", "alerts"]),
-  command("page-wallet-deposit", "Page", "Deposit Addresses", "View existing deposit addresses", "/wallet/deposit", ["deposit", "addresses"]),
+  command("page-wallet-deposit", "Page", "Deposit", "Generate deposit addresses and track incoming funds", "/wallet/deposit", ["deposit", "addresses"]),
   command("page-wallet-withdraw", "Page", "Withdraw", "Submit a withdrawal request", "/wallet/withdraw", ["withdrawal"])
 ];
 
 const SETTING_COMMANDS: CommandItem[] = [
-  command("setting-security", "Setting", "Security Settings", "Password, MFA, backup codes, and active sessions", "/settings#security", ["mfa", "totp", "sessions", "password"], "warning"),
-  command("setting-price-alerts", "Setting", "Price Alerts", "Create and manage server-side alert rules", "/settings#price-alerts", ["alerts", "notifications", "markets"], "info"),
-  command("setting-sessions", "Setting", "Active Sessions", "Review current devices and revoke sessions", "/settings#sessions", ["devices", "logout", "session"], "warning")
+  command("setting-security", "Setting", "Security", "Password, two-factor, backup codes, and active sessions", "/settings?tab=security", ["mfa", "2fa", "totp", "sessions", "password", "backup codes"], "warning"),
+  command("setting-price-alerts", "Setting", "Price alerts", "Create and manage server-side alert rules", "/settings?tab=alerts", ["alerts", "notifications", "markets"], "info"),
+  command("setting-api-keys", "Setting", "API keys", "Create, rotate, and revoke HMAC API keys", "/settings?tab=api-keys", ["api", "keys", "hmac", "bot"], "info"),
+  command("setting-preferences", "Setting", "Preferences", "Chart defaults, order defaults, and notifications", "/settings?tab=preferences", ["chart", "interval", "defaults", "timezone"]),
+  command("setting-sessions", "Setting", "Active sessions", "Review current devices and revoke sessions", "/settings?tab=security", ["devices", "logout", "session"], "warning")
 ];
 
 const HELP_ITEMS = [
@@ -62,7 +66,7 @@ export function CommandPalette() {
   const router = useRouter();
   const pathname = usePathname();
   const user = useAuthStore((state) => state.user);
-  const canUseAdmin = Boolean(user?.roles.some((role) => ADMIN_ROLES.includes(role)));
+  const adminAccess = canUseAdmin(user?.roles);
   const [open, setOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -130,14 +134,14 @@ export function CommandPalette() {
       {
         id: "help-shortcuts",
         group: "Help",
-        title: "Keyboard Shortcuts",
+        title: "Keyboard shortcuts",
         subtitle: "Open the shortcut reference",
         action: () => setHelpOpen(true),
         keywords: ["help", "shortcuts", "keyboard", "commands"],
         tone: "info"
       }
     ];
-    if (canUseAdmin) {
+    if (adminAccess) {
       items.push(
         command("admin-overview", "Admin", "Admin", "Operational workspace", "/admin", ["users", "markets", "withdrawals"], "warning"),
         command("admin-reconciliation", "Admin", "Reconciliation", "Ledger and accounting controls", "/admin/reconciliation", ["audit", "ledger", "finance"], "warning")
@@ -145,7 +149,7 @@ export function CommandPalette() {
     }
     return items;
   }, [
-    canUseAdmin,
+    adminAccess,
     dashboardMarketsQuery.data,
     marketsQuery.data,
     openOrdersQuery.data,
@@ -208,86 +212,99 @@ export function CommandPalette() {
 
   return (
     <>
-      <Button
-        aria-label="Open command palette"
-        className="hidden min-w-44 justify-between border-border/80 bg-white/[0.045] font-normal text-muted-foreground sm:inline-flex"
+      <button
+        aria-keyshortcuts="Control+K"
+        className="well flex h-9 w-full max-w-md items-center gap-2.5 rounded-md px-3 text-left text-sm text-mist transition hover:border-mist/30 hover:text-pearl"
         onClick={() => setOpen(true)}
-        size="md"
         type="button"
-        variant="secondary"
       >
-        <span className="truncate">Search</span>
-        <kbd className="rounded-sm border border-border bg-black/24 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">Ctrl K</kbd>
-      </Button>
-      <Button className="sm:hidden" onClick={() => setOpen(true)} size="sm" type="button" variant="secondary">
-        Search
-      </Button>
+        <SearchIcon aria-hidden className="h-4 w-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="hidden sm:inline">Search markets, orders, pages</span>
+          <span className="sm:hidden">Search</span>
+        </span>
+        <kbd aria-hidden className="hidden rounded-sm border border-border bg-white/[0.04] px-1.5 py-0.5 text-[0.6875rem] font-medium text-mist sm:inline">Ctrl K</kbd>
+      </button>
 
-      <Dialog open={open} title="Command Palette" onClose={() => setOpen(false)}>
+      <Dialog open={open} title="Search Helium" onClose={() => setOpen(false)} size="lg">
         <div className="space-y-3">
-          <input
-            aria-activedescendant={results[activeIndex]?.id}
-            aria-autocomplete="list"
-            aria-controls="helium-command-results"
-            aria-expanded={open}
-            className="h-12 w-full rounded-md border border-border bg-black/28 px-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20"
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={handleInputKeys}
-            placeholder="Search markets, orders, portfolio, settings"
-            ref={inputRef}
-            role="combobox"
-            value={query}
-          />
-          <div className="flex flex-wrap items-center gap-2 text-micro uppercase text-muted-foreground">
+          <div className="well flex h-12 items-center gap-2.5 rounded-md px-3 focus-within:border-ion/70 focus-within:ring-2 focus-within:ring-ion/20">
+            <SearchIcon aria-hidden className="h-4 w-4 shrink-0 text-mist" />
+            <input
+              aria-activedescendant={results[activeIndex]?.id}
+              aria-autocomplete="list"
+              aria-controls="helium-command-results"
+              aria-expanded={open}
+              aria-label="Search"
+              className="h-full min-w-0 flex-1 bg-transparent text-sm text-pearl outline-none placeholder:text-mist/60"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={handleInputKeys}
+              placeholder="Try BTCUSDT, open orders, 2FA, API keys"
+              ref={inputRef}
+              role="combobox"
+              value={query}
+            />
             <Badge tone={connectionTone([marketsQuery, dashboardMarketsQuery, portfolioQuery, openOrdersQuery, orderHistoryQuery, tradesQuery, priceAlertsQuery])}>
               {connectionLabel([marketsQuery, dashboardMarketsQuery, portfolioQuery, openOrdersQuery, orderHistoryQuery, tradesQuery, priceAlertsQuery])}
             </Badge>
-            <span>{pathname}</span>
           </div>
-          <div className="max-h-[60vh] overflow-auto pr-1" id="helium-command-results" role="listbox">
-            {!results.length ? <EmptyState title="No matching command" detail="Try a market symbol, order status, asset, setting, or page." /> : null}
-            {results.map((item, index) => (
-              <button
-                aria-selected={activeIndex === index}
-                className={cn(
-                  "grid w-full grid-cols-[auto_1fr_auto] items-center gap-3 rounded-md px-3 py-2 text-left transition",
-                  activeIndex === index ? "bg-cyan-300/12 text-foreground" : "text-muted-foreground hover:bg-white/8 hover:text-foreground"
-                )}
-                id={item.id}
-                key={`${item.group}-${item.id}`}
-                onClick={() => runCommand(item)}
-                onMouseEnter={() => setActiveIndex(index)}
-                role="option"
-                type="button"
-              >
-                <span className={cn("grid h-8 w-8 place-items-center rounded-sm border text-xs font-black", groupTone(item.group))} aria-hidden>
-                  {item.group.slice(0, 1)}
-                </span>
-                <span className="min-w-0">
-                  <span className="block truncate text-sm font-semibold text-foreground">{item.title}</span>
-                  <span className="mt-0.5 block truncate text-xs">{item.subtitle}</span>
-                </span>
-                <Badge tone={item.tone ?? "neutral"}>{item.group}</Badge>
-              </button>
-            ))}
+          <div className="-mx-1 max-h-[58vh] overflow-auto px-1" id="helium-command-results" role="listbox">
+            {!results.length ? (
+              <EmptyState framed={false} title="Nothing matches" detail="Search by market symbol, order status, asset, setting, or page name." />
+            ) : null}
+            {results.map((item, index) => {
+              const showGroup = index === 0 || results[index - 1].group !== item.group;
+              return (
+                <div key={`${item.group}-${item.id}`}>
+                  {showGroup ? <p className="px-3 pb-1 pt-3 text-micro font-medium text-mist/70 first:pt-1">{item.group}</p> : null}
+                  <button
+                    aria-selected={activeIndex === index}
+                    className={cn(
+                      "flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition",
+                      activeIndex === index ? "bg-white/[0.07] text-pearl" : "text-mist"
+                    )}
+                    id={item.id}
+                    onClick={() => runCommand(item)}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    role="option"
+                    type="button"
+                  >
+                    <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0 rounded-full", groupTone(item.group))} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-pearl">{item.title}</span>
+                      <span className="mt-0.5 block truncate text-xs text-mist">{item.subtitle}</span>
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
           </div>
-          <div className="flex flex-wrap justify-between gap-2 border-t border-border/70 pt-3 text-micro uppercase text-muted-foreground">
-            <span>Enter to open</span>
-            <span>Up/down to move</span>
-            <span>Esc to close</span>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border/70 pt-3 text-xs text-mist">
+            <span>
+              <kbd className="font-sans text-pearl">Enter</kbd> to open
+            </span>
+            <span>
+              <kbd className="font-sans text-pearl">↑ ↓</kbd> to move
+            </span>
+            <span>
+              <kbd className="font-sans text-pearl">Esc</kbd> to close
+            </span>
+            <span className="ml-auto hidden truncate sm:inline">{pathname}</span>
           </div>
         </div>
       </Dialog>
 
-      <Dialog open={helpOpen} title="Keyboard Shortcuts" onClose={() => setHelpOpen(false)}>
-        <div className="space-y-2">
+      <Dialog open={helpOpen} title="Keyboard shortcuts" onClose={() => setHelpOpen(false)}>
+        <dl className="divide-y divide-border/70">
           {HELP_ITEMS.map(([keys, label]) => (
-            <div className="grid grid-cols-[132px_1fr] items-center gap-3 rounded-md border border-border/70 bg-black/18 p-2 text-sm" key={keys}>
-              <kbd className="rounded-sm border border-border bg-black/24 px-2 py-1 text-center font-mono text-xs text-cyan-100">{keys}</kbd>
-              <span className="text-muted-foreground">{label}</span>
+            <div className="flex items-center justify-between gap-4 py-2.5 text-sm" key={keys}>
+              <dt className="text-mist">{label}</dt>
+              <dd>
+                <kbd className="rounded-sm border border-border bg-white/[0.04] px-2 py-1 text-xs font-medium text-pearl">{keys}</kbd>
+              </dd>
             </div>
           ))}
-        </div>
+        </dl>
       </Dialog>
     </>
   );
@@ -359,7 +376,7 @@ function alertCommands(alerts: PriceAlert[]): CommandItem[] {
     group: "Alert",
     title: `${alert.marketSymbol} ${humanize(alert.conditionType)}`,
     subtitle: `${formatAmount(alert.threshold, 4)} ${alert.enabled ? "enabled" : "disabled"}${alert.repeating ? ", repeating" : ""}`,
-    href: "/settings#price-alerts",
+    href: "/settings?tab=alerts",
     keywords: [alert.marketSymbol, alert.conditionType, "price alert", alert.enabled ? "enabled" : "disabled"],
     tone: alert.enabled ? "info" : "neutral"
   }));
@@ -411,15 +428,15 @@ function humanize(value: string) {
 function groupTone(group: CommandGroup) {
   switch (group) {
     case "Market":
-      return "border-emerald-300/25 bg-emerald-300/10 text-emerald-200";
+      return "bg-buy";
     case "Order":
-      return "border-cyan-300/25 bg-cyan-300/10 text-cyan-100";
+      return "bg-ion";
     case "Admin":
-      return "border-amber-300/25 bg-amber-300/10 text-amber-100";
+      return "bg-warning";
     case "Alert":
-      return "border-purple-300/25 bg-purple-300/10 text-purple-100";
+      return "bg-he-447";
     default:
-      return "border-border bg-white/6 text-muted-foreground";
+      return "bg-mist/50";
   }
 }
 
@@ -435,11 +452,6 @@ function connectionLabel(queries: Array<{ isFetching: boolean; isError: boolean 
   return "Live";
 }
 
-function isTypingTarget(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable;
-}
 
 type StoredRecent = {
   id: string;
