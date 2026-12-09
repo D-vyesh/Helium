@@ -15,6 +15,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PreDestroy;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -444,7 +445,8 @@ public class LiveMarketDataService {
         reconnectExecutor.schedule(this::connectStream, delay, TimeUnit.MILLISECONDS);
     }
 
-    private void handleStreamMessage(String payload) {
+    /** Applies one frame of the Binance combined stream. Package-private so tests can feed frames. */
+    void handleStreamMessage(String payload) {
         streamMessageTimer.record(() -> {
             try {
                 JsonNode root = objectMapper.readTree(payload);
@@ -500,27 +502,56 @@ public class LiveMarketDataService {
         broadcast(symbol, "TICKER", "ticker", updated);
     }
 
+    /**
+     * The 24-hour mini ticker carries close, open, high, low and both volumes, enough for the
+     * ticker and the stats on its own. It creates them when the REST refresh hasn't (Binance can
+     * refuse REST calls while the stream keeps working); the book prices and trade count, which
+     * the mini ticker lacks, are kept from what the REST refresh and book ticker wrote.
+     */
     private void handleMiniTicker(String symbol, JsonNode data) {
         TickerResponse current = cache.ticker(symbol).orElse(null);
-        if (current == null) {
-            return;
-        }
+        BigDecimal last = decimal(data, "c");
+        BigDecimal open = decimal(data, "o");
+        BigDecimal volume = decimal(data, "v");
+        BigDecimal quoteVolume = decimal(data, "q");
+        BigDecimal bid = current == null ? ZERO : current.bestBid();
+        BigDecimal ask = current == null ? ZERO : current.bestAsk();
+        long tradeCount = current == null ? 0 : current.tradeCount24h();
+        Instant now = Instant.now();
         TickerResponse updated = new TickerResponse(
             symbol,
-            decimal(data, "c"),
-            current.openPrice24h(),
+            last,
+            open,
             decimal(data, "h"),
             decimal(data, "l"),
-            decimal(data, "v"),
-            decimal(data, "q"),
-            current.tradeCount24h(),
-            current.bestBid(),
-            current.bestAsk(),
-            current.spread(),
-            current.enabled(),
-            Instant.now()
+            volume,
+            quoteVolume,
+            tradeCount,
+            bid,
+            ask,
+            spread(bid, ask),
+            current == null || current.enabled(),
+            now
         );
         cache.putTicker(symbol, updated, properties.cacheTtl());
+
+        Instant closeTime = instant(data.path("E").asLong(0));
+        BigDecimal change = last.subtract(open);
+        cache.putStats(symbol, new MarketStatsResponse(
+            symbol,
+            change,
+            open.signum() == 0 ? ZERO : change.multiply(BigDecimal.valueOf(100)).divide(open, 3, RoundingMode.HALF_UP),
+            volume.signum() == 0 ? ZERO : quoteVolume.divide(volume, 8, RoundingMode.HALF_UP),
+            last,
+            updated.highPrice24h(),
+            updated.lowPrice24h(),
+            volume,
+            quoteVolume,
+            tradeCount,
+            closeTime.minus(Duration.ofHours(24)),
+            closeTime,
+            now
+        ), properties.cacheTtl());
         broadcast(symbol, "TICKER", "ticker", updated);
     }
 
