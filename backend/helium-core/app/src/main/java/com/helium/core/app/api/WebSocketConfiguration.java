@@ -21,7 +21,7 @@ public class WebSocketConfiguration implements WebSocketConfigurer {
         MarketDataWebSocketHandler handler,
         TradingWebSocketHandler tradingHandler,
         NotificationWebSocketHandler notificationHandler,
-        @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://*.vercel.app,https://*.onrender.com}") String originPatterns
+        @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://helium.divyesh.site,https://*.vercel.app,https://*.onrender.com}") String originPatterns
     ) {
         this.originPatterns = ApiConfiguration.parseOriginPatterns(originPatterns).toArray(String[]::new);
         this.handler = handler;

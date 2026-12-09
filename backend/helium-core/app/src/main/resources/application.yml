@@ -55,7 +55,8 @@ helium:
   environment: ${HELIUM_ENVIRONMENT:local}
   cors:
     # Comma-separated origin patterns allowed for REST (CORS) and WebSocket handshakes.
-    allowed-origin-patterns: ${HELIUM_CORS_ALLOWED_ORIGIN_PATTERNS:http://localhost:*,https://*.helium.exchange,https://*.vercel.app,https://*.onrender.com}
+    # https://helium.divyesh.site is the web app's custom domain on Vercel.
+    allowed-origin-patterns: ${HELIUM_CORS_ALLOWED_ORIGIN_PATTERNS:http://localhost:*,https://*.helium.exchange,https://helium.divyesh.site,https://*.vercel.app,https://*.onrender.com}
   email:
     enabled: ${HELIUM_EMAIL_ENABLED:true}
     from-address: ${HELIUM_EMAIL_FROM:}

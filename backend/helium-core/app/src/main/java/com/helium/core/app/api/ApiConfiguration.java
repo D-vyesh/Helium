@@ -38,7 +38,7 @@ public class ApiConfiguration {
 
     @Bean
     CorsFilter corsFilter(
-        @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://*.vercel.app,https://*.onrender.com}") String originPatterns
+        @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://helium.divyesh.site,https://*.vercel.app,https://*.onrender.com}") String originPatterns
     ) {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOriginPatterns(parseOriginPatterns(originPatterns));
