@@ -51,18 +51,48 @@ public class EthereumProvider implements BlockchainProvider {
 
     @Override
     public String generateAddress(String asset, UUID userId) {
-        log.info("Generating deterministic ETH deposit address for user {}", userId);
-        var chain = hdWalletRepo.findByNetworkCode("ETH")
+        return generateManagedAddress(asset, "ETH", userId).address();
+    }
+
+    @Override
+    public GeneratedDepositAddress generateManagedAddress(String asset, String networkCode, UUID userId) {
+        log.info("Generating deterministic ETH/EVM deposit address for user {} on {}", userId, networkCode);
+        var chain = hdWalletRepo.findByNetworkCodeForUpdate("ETH")
             .orElseThrow(() -> new IllegalStateException("ETH HD Wallet not configured"));
         int index = chain.allocateNextIndex();
         hdWalletRepo.save(chain);
-        return hdGenerator.deriveAddress("ETH", chain.xpub(), index);
+        String address = hdGenerator.deriveAddress("ETH", chain.xpub(), index);
+        return new GeneratedDepositAddress(address, index, null, null);
     }
 
     @Override
     public List<DetectedDeposit> scanForDeposits(long startBlock, long endBlock) {
         log.debug("Scanning ETH blocks {} to {}", startBlock, endBlock);
         return depositScanner.scan(startBlock, endBlock);
+    }
+
+    @Override
+    public List<DetectedDeposit> scanForDeposits(com.helium.core.wallet.domain.BlockchainNetwork network, long startBlock, long endBlock) {
+        if (network == null) {
+            return scanForDeposits(startBlock, endBlock);
+        }
+        log.debug("Scanning {} blocks {} to {}", network.networkCode(), startBlock, endBlock);
+        return depositScanner.scan(network.networkCode(), startBlock, endBlock);
+    }
+
+    @Override
+    public void verifyExpectedChainId(com.helium.core.wallet.domain.BlockchainNetwork network) {
+        if (network != null) {
+            rpcClient.verifyChainIdentity(network.expectedChainId());
+        }
+    }
+
+    @Override
+    public java.math.BigDecimal getAddressBalance(String assetCode, String networkCode, String address) {
+        if ("ETH".equalsIgnoreCase(assetCode)) {
+            return org.web3j.utils.Convert.fromWei(new java.math.BigDecimal(rpcClient.getBalanceWei(address)), org.web3j.utils.Convert.Unit.ETHER);
+        }
+        return java.math.BigDecimal.ZERO;
     }
 
     @Override
@@ -74,57 +104,18 @@ public class EthereumProvider implements BlockchainProvider {
 
     @Override
     public String broadcastTransaction(byte[] signedTx) {
-        return circuitBreaker.executeWithFailover("ETH", nodeUrl -> {
-            log.info("Broadcasting ETH transaction via node {}", nodeUrl);
-            Web3j web3j = Web3j.build(new HttpService(nodeUrl));
-            try {
-                EthSendTransaction response = web3j.ethSendRawTransaction(rawTransactionHex(signedTx)).send();
-                if (response.hasError()) {
-                    throw new IllegalStateException("eth_sendRawTransaction failed: " + response.getError().getMessage());
-                }
-                return response.getTransactionHash();
-            } finally {
-                web3j.shutdown();
-            }
-        });
+        log.info("Broadcasting ETH transaction via EthereumRpcClient");
+        return rpcClient.sendRawTransaction(rawTransactionHex(signedTx));
     }
 
     @Override
     public long getConfirmations(String txHash) {
-        return circuitBreaker.executeWithHedging("ETH", nodeUrl -> {
-            Web3j web3j = Web3j.build(new HttpService(nodeUrl));
-            try {
-                EthGetTransactionReceipt receiptResponse = web3j.ethGetTransactionReceipt(txHash).send();
-                if (receiptResponse.hasError()) {
-                    throw new IllegalStateException("eth_getTransactionReceipt failed: " + receiptResponse.getError().getMessage());
-                }
-                Optional<TransactionReceipt> receipt = receiptResponse.getTransactionReceipt();
-                if (receipt.isEmpty() || receipt.get().getBlockNumber() == null) {
-                    EthTransaction transactionResponse = web3j.ethGetTransactionByHash(txHash).send();
-                    if (transactionResponse.hasError()) {
-                        throw new IllegalStateException("eth_getTransactionByHash failed: " + transactionResponse.getError().getMessage());
-                    }
-                    return transactionResponse.getTransaction().isPresent() ? 0L : -1L;
-                }
-                BigInteger latest = latestBlockNumber(web3j);
-                BigInteger includedAt = receipt.get().getBlockNumber();
-                return latest.subtract(includedAt).add(BigInteger.ONE).max(BigInteger.ZERO).longValue();
-            } finally {
-                web3j.shutdown();
-            }
-        }, 1_000);
+        return rpcClient.getConfirmations(txHash);
     }
 
     @Override
     public long getLatestBlockHeight() {
-        return circuitBreaker.executeLatestBlockWithHedging("ETH", nodeUrl -> {
-            Web3j web3j = Web3j.build(new HttpService(nodeUrl));
-            try {
-                return latestBlockNumber(web3j).longValueExact();
-            } finally {
-                web3j.shutdown();
-            }
-        }, 1_000);
+        return rpcClient.getLatestBlockHeight();
     }
 
     @Override

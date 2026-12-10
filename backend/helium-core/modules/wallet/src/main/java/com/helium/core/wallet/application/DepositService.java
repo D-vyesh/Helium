@@ -43,6 +43,7 @@ public class DepositService implements DepositPort {
     private final LedgerPostingPort ledgerPostingPort;
     private final WalletAuditService auditService;
     private final AccountFreezeWorkflow accountFreezeWorkflow;
+    private final WithdrawalSanctionsScreening sanctionsScreening;
     private final Clock clock;
 
     public DepositService(
@@ -59,6 +60,29 @@ public class DepositService implements DepositPort {
         AccountFreezeWorkflow accountFreezeWorkflow,
         Clock clock
     ) {
+        this(
+            depositRepository, addressRepository, assetRepository, networkRepository,
+            observationRepository, actorService, lockService, ledgerAccounts,
+            ledgerPostingPort, auditService, accountFreezeWorkflow, null, clock
+        );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DepositService(
+        DepositRepository depositRepository,
+        DepositAddressRepository addressRepository,
+        AssetRepository assetRepository,
+        BlockchainNetworkRepository networkRepository,
+        ChainTransactionObservationRepository observationRepository,
+        WalletActorService actorService,
+        WalletIdempotencyLockService lockService,
+        WalletLedgerAccounts ledgerAccounts,
+        LedgerPostingPort ledgerPostingPort,
+        WalletAuditService auditService,
+        AccountFreezeWorkflow accountFreezeWorkflow,
+        WithdrawalSanctionsScreening sanctionsScreening,
+        Clock clock
+    ) {
         this.depositRepository = depositRepository;
         this.addressRepository = addressRepository;
         this.assetRepository = assetRepository;
@@ -70,6 +94,7 @@ public class DepositService implements DepositPort {
         this.ledgerPostingPort = ledgerPostingPort;
         this.auditService = auditService;
         this.accountFreezeWorkflow = accountFreezeWorkflow;
+        this.sanctionsScreening = sanctionsScreening;
         this.clock = clock;
     }
 
@@ -132,6 +157,13 @@ public class DepositService implements DepositPort {
             clock.instant()
         ));
         auditService.record(WalletAuditEventType.DEPOSIT_DETECTED, deposit.id(), actorId, deposit.txHash());
+        if (sanctionsScreening != null && sanctionsScreening.isDepositSanctioned(
+            address.userId(), address.assetCode(), network.networkCode(), address.address(), txHash)) {
+            deposit.requireChainReview(clock.instant(), "SANCTIONS_REVIEW_REQUIRED");
+            accountFreezeWorkflow.freezeAccountForNegativeBalance(address.userId(), "Sanctioned deposit detected: " + txHash);
+            auditService.record(WalletAuditEventType.DEPOSIT_CHAIN_REVIEW_REQUIRED, deposit.id(), actorId, txHash);
+            return toView(deposit);
+        }
         postIfConfirmed(deposit, actorId);
         return toView(deposit);
     }

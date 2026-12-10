@@ -18,8 +18,17 @@ public class UnsignedTransaction {
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
-    @Column(name = "withdrawal_id", nullable = false, updatable = false, unique = true)
+    @Column(name = "withdrawal_id", nullable = false, updatable = false)
     private UUID withdrawalId;
+
+    @Column(name = "attempt_version", nullable = false, updatable = false)
+    private int attemptVersion;
+
+    @Column(name = "active", nullable = false)
+    private boolean active;
+
+    @Column(name = "durable_nonce_account", length = 64, updatable = false)
+    private String durableNonceAccount;
 
     @Column(name = "asset_code", nullable = false, updatable = false, length = 32)
     private String assetCode;
@@ -61,11 +70,14 @@ public class UnsignedTransaction {
     protected UnsignedTransaction() {}
 
     private UnsignedTransaction(
-        UUID withdrawalId, String assetCode, String networkCode, String format, String builderVersion,
-        String serializedPayload, String psbt, Long nonce, String recentBlockhash, BigDecimal fee, String metadata, Instant now
+        UUID withdrawalId, int attemptVersion, String assetCode, String networkCode, String format, String builderVersion,
+        String serializedPayload, String psbt, Long nonce, String recentBlockhash, String durableNonceAccount,
+        BigDecimal fee, String metadata, Instant now
     ) {
         this.id = UUID.randomUUID();
         this.withdrawalId = Objects.requireNonNull(withdrawalId, "withdrawalId");
+        this.attemptVersion = Math.max(1, attemptVersion);
+        this.active = true;
         this.assetCode = Asset.normalizeCode(assetCode);
         this.networkCode = BlockchainNetwork.normalizeNetworkCode(networkCode);
         this.format = BlockchainNetwork.requireText(format, "format", 40);
@@ -74,6 +86,7 @@ public class UnsignedTransaction {
         this.psbt = psbt;
         this.nonce = nonce;
         this.recentBlockhash = recentBlockhash;
+        this.durableNonceAccount = durableNonceAccount;
         this.fee = BlockchainNetwork.requireNonNegative(fee, "fee");
         this.metadata = BlockchainNetwork.requireText(metadata, "metadata", 2_000_000);
         this.builtAt = Objects.requireNonNull(now, "now");
@@ -83,9 +96,26 @@ public class UnsignedTransaction {
         UUID withdrawalId, String assetCode, String networkCode, String format, String builderVersion,
         String serializedPayload, String psbt, Long nonce, String recentBlockhash, BigDecimal fee, String metadata, Instant now
     ) {
-        return new UnsignedTransaction(withdrawalId, assetCode, networkCode, format, builderVersion,
-            serializedPayload, psbt, nonce, recentBlockhash, fee, metadata, now);
+        return new UnsignedTransaction(withdrawalId, 1, assetCode, networkCode, format, builderVersion,
+            serializedPayload, psbt, nonce, recentBlockhash, null, fee, metadata, now);
     }
+
+    public static UnsignedTransaction builtAttempt(
+        UUID withdrawalId, int attemptVersion, String assetCode, String networkCode, String format, String builderVersion,
+        String serializedPayload, String psbt, Long nonce, String recentBlockhash, String durableNonceAccount,
+        BigDecimal fee, String metadata, Instant now
+    ) {
+        return new UnsignedTransaction(withdrawalId, attemptVersion, assetCode, networkCode, format, builderVersion,
+            serializedPayload, psbt, nonce, recentBlockhash, durableNonceAccount, fee, metadata, now);
+    }
+
+    public void deactivate() {
+        this.active = false;
+    }
+
+    public int attemptVersion() { return attemptVersion; }
+    public boolean active() { return active; }
+    public String durableNonceAccount() { return durableNonceAccount; }
 
     public UUID id() { return id; }
     public UUID withdrawalId() { return withdrawalId; }

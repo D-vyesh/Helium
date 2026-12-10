@@ -18,8 +18,14 @@ public class SignedTransaction {
     @Column(name = "id", nullable = false, updatable = false)
     private UUID id;
 
-    @Column(name = "withdrawal_id", nullable = false, updatable = false, unique = true)
+    @Column(name = "withdrawal_id", nullable = false, updatable = false)
     private UUID withdrawalId;
+
+    @Column(name = "attempt_version", nullable = false, updatable = false)
+    private int attemptVersion;
+
+    @Column(name = "active", nullable = false)
+    private boolean active;
 
     @Column(name = "unsigned_transaction_id", nullable = false, updatable = false)
     private UUID unsignedTransactionId;
@@ -66,6 +72,7 @@ public class SignedTransaction {
 
     private SignedTransaction(
         UUID withdrawalId,
+        int attemptVersion,
         UUID unsignedTransactionId,
         String assetCode,
         String networkCode,
@@ -81,6 +88,8 @@ public class SignedTransaction {
     ) {
         this.id = UUID.randomUUID();
         this.withdrawalId = Objects.requireNonNull(withdrawalId, "withdrawalId");
+        this.attemptVersion = Math.max(1, attemptVersion);
+        this.active = true;
         this.unsignedTransactionId = Objects.requireNonNull(unsignedTransactionId, "unsignedTransactionId");
         this.assetCode = Asset.normalizeCode(assetCode);
         this.networkCode = BlockchainNetwork.normalizeNetworkCode(networkCode);
@@ -110,9 +119,36 @@ public class SignedTransaction {
         SigningAlgorithm algorithm,
         Instant now
     ) {
-        return new SignedTransaction(withdrawalId, unsignedTransactionId, assetCode, networkCode, format, serializedPayload,
+        return new SignedTransaction(withdrawalId, 1, unsignedTransactionId, assetCode, networkCode, format, serializedPayload,
             signingDigest, signature, custodyProvider, keyAlias, keyVersion, algorithm, now);
     }
+
+    public static SignedTransaction recordAttempt(
+        UUID withdrawalId,
+        int attemptVersion,
+        UUID unsignedTransactionId,
+        String assetCode,
+        String networkCode,
+        String format,
+        String serializedPayload,
+        String signingDigest,
+        String signature,
+        String custodyProvider,
+        String keyAlias,
+        String keyVersion,
+        SigningAlgorithm algorithm,
+        Instant now
+    ) {
+        return new SignedTransaction(withdrawalId, attemptVersion, unsignedTransactionId, assetCode, networkCode, format, serializedPayload,
+            signingDigest, signature, custodyProvider, keyAlias, keyVersion, algorithm, now);
+    }
+
+    public void deactivate() {
+        this.active = false;
+    }
+
+    public int attemptVersion() { return attemptVersion; }
+    public boolean active() { return active; }
 
     public UUID id() { return id; }
     public UUID withdrawalId() { return withdrawalId; }

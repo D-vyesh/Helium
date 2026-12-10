@@ -4,6 +4,7 @@ import com.helium.core.wallet.domain.Deposit;
 import com.helium.core.wallet.domain.DepositStatus;
 import jakarta.persistence.LockModeType;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -17,6 +18,28 @@ public interface DepositRepository extends JpaRepository<Deposit, UUID> {
     Optional<Deposit> findByNetworkCodeAndTxHashAndOutputIndex(String networkCode, String txHash, int outputIndex);
 
     List<Deposit> findAllByNetworkCodeAndStatusIn(String networkCode, Collection<DepositStatus> statuses);
+
+    @Query("""
+        select d from Deposit d
+        where d.networkCode = :networkCode
+          and (
+            d.status in ('DETECTED', 'PENDING_CONFIRMATIONS', 'CONFIRMED')
+            or (d.status = 'POSTED_TO_LEDGER' and d.postedAt >= :finalityCutoff)
+          )
+        """)
+    List<Deposit> findDepositsMonitoringWindow(
+        @Param("networkCode") String networkCode,
+        @Param("finalityCutoff") Instant finalityCutoff
+    );
+
+    @Query("""
+        select d from Deposit d
+        where d.networkCode = :networkCode
+          and d.status = 'POSTED_TO_LEDGER'
+          and not exists (select 1 from SweepItem s where s.depositId = d.id)
+        order by d.postedAt asc
+        """)
+    List<Deposit> findUnsweptPostedDeposits(@Param("networkCode") String networkCode);
 
     long countByAssetCodeAndNetworkCodeAndStatus(String assetCode, String networkCode, DepositStatus status);
 

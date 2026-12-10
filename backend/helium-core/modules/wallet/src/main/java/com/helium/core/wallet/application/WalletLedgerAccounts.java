@@ -46,13 +46,61 @@ public class WalletLedgerAccounts {
         ));
     }
 
-    LedgerAccountView fee(String assetCode) {
+    public LedgerAccountView fee(String assetCode) {
         String normalizedAsset = Asset.normalizeCode(assetCode);
         return ledgerAccountPort.openAccount(new CreateLedgerAccountCommand(
             LedgerAccountOwnerType.FEE,
             "fee:" + normalizedAsset,
             normalizedAsset,
             BalanceType.FEE
+        ));
+    }
+
+    public LedgerAccountView externalOut(String networkCode, String assetCode) {
+        String normalizedNetwork = BlockchainNetwork.normalizeNetworkCode(networkCode);
+        String normalizedAsset = Asset.normalizeCode(assetCode);
+        return ledgerAccountPort.openAccount(new CreateLedgerAccountCommand(
+            LedgerAccountOwnerType.EXTERNAL,
+            "chain-out:" + normalizedNetwork + ":" + normalizedAsset,
+            normalizedAsset,
+            BalanceType.EXTERNAL,
+            true
+        ));
+    }
+
+    public LedgerAccountView hotWallet(String networkCode, String assetCode) {
+        String normalizedNetwork = BlockchainNetwork.normalizeNetworkCode(networkCode);
+        String normalizedAsset = Asset.normalizeCode(assetCode);
+        return ledgerAccountPort.openAccount(new CreateLedgerAccountCommand(
+            LedgerAccountOwnerType.EXCHANGE,
+            "hot:" + normalizedNetwork + ":" + normalizedAsset,
+            normalizedAsset,
+            BalanceType.AVAILABLE,
+            true
+        ));
+    }
+
+    public LedgerAccountView coldWallet(String networkCode, String assetCode) {
+        String normalizedNetwork = BlockchainNetwork.normalizeNetworkCode(networkCode);
+        String normalizedAsset = Asset.normalizeCode(assetCode);
+        return ledgerAccountPort.openAccount(new CreateLedgerAccountCommand(
+            LedgerAccountOwnerType.EXCHANGE,
+            "cold:" + normalizedNetwork + ":" + normalizedAsset,
+            normalizedAsset,
+            BalanceType.LOCKED,
+            true
+        ));
+    }
+
+    public LedgerAccountView gasExpense(String networkCode, String nativeAssetCode) {
+        String normalizedNetwork = BlockchainNetwork.normalizeNetworkCode(networkCode);
+        String normalizedAsset = Asset.normalizeCode(nativeAssetCode);
+        return ledgerAccountPort.openAccount(new CreateLedgerAccountCommand(
+            LedgerAccountOwnerType.EXCHANGE,
+            "gas:" + normalizedNetwork + ":" + normalizedAsset,
+            normalizedAsset,
+            BalanceType.FEE,
+            true
         ));
     }
 }

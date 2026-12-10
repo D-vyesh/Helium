@@ -48,6 +48,7 @@ public class WithdrawalWhitelistService {
     private final TotpPort totpPort;
     private final Clock clock;
     private final Duration activationDelay;
+    private final boolean forceEnabled;
 
     public WithdrawalWhitelistService(
         WithdrawalWhitelistEntryRepository entryRepository,
@@ -62,6 +63,28 @@ public class WithdrawalWhitelistService {
         Clock clock,
         @Value("${helium.wallet.whitelist.activation-delay:24h}") Duration activationDelay
     ) {
+        this(
+            entryRepository, settingsRepository, assetRepository, networkRepository,
+            addressValidator, sanctionsScreening, lockService, auditService, totpPort,
+            clock, activationDelay, false
+        );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WithdrawalWhitelistService(
+        WithdrawalWhitelistEntryRepository entryRepository,
+        WithdrawalWhitelistSettingsRepository settingsRepository,
+        AssetRepository assetRepository,
+        BlockchainNetworkRepository networkRepository,
+        WithdrawalAddressValidator addressValidator,
+        WithdrawalSanctionsScreening sanctionsScreening,
+        WalletIdempotencyLockService lockService,
+        WalletAuditService auditService,
+        TotpPort totpPort,
+        Clock clock,
+        @Value("${helium.wallet.whitelist.activation-delay:24h}") Duration activationDelay,
+        @Value("${helium.wallet.whitelist.force-enabled:false}") boolean forceEnabled
+    ) {
         this.entryRepository = entryRepository;
         this.settingsRepository = settingsRepository;
         this.assetRepository = assetRepository;
@@ -73,6 +96,7 @@ public class WithdrawalWhitelistService {
         this.totpPort = totpPort;
         this.clock = clock;
         this.activationDelay = activationDelay;
+        this.forceEnabled = forceEnabled;
     }
 
     @Transactional(readOnly = true)
@@ -161,7 +185,7 @@ public class WithdrawalWhitelistService {
     @Transactional
     public void requireAllowedDestination(UUID userId, String networkCode, String address, String memo) {
         Instant now = clock.instant();
-        boolean enforced = settingsRepository.findById(userId)
+        boolean enforced = forceEnabled || settingsRepository.findById(userId)
             .map(settings -> settings.enforcedAt(now))
             .orElse(false);
         if (!enforced) {
@@ -189,7 +213,7 @@ public class WithdrawalWhitelistService {
     }
 
     private WhitelistView toView(WithdrawalWhitelistSettings settings, List<WithdrawalWhitelistEntry> entries, Instant now) {
-        boolean enforced = settings.enforcedAt(now);
+        boolean enforced = forceEnabled || settings.enforcedAt(now);
         return new WhitelistView(
             enforced,
             enforced ? settings.disableEffectiveAt() : null,

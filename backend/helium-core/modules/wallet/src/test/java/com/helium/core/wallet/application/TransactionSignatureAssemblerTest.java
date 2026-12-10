@@ -10,12 +10,19 @@ import com.helium.core.wallet.domain.SigningAlgorithm;
 import com.helium.core.wallet.domain.UnsignedTransaction;
 import com.helium.core.wallet.domain.WalletValidationException;
 import java.math.BigDecimal;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
+import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
+import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator;
+import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters;
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
+import org.bouncycastle.crypto.signers.Ed25519Signer;
 import org.junit.jupiter.api.Test;
 
 class TransactionSignatureAssemblerTest {
@@ -23,17 +30,33 @@ class TransactionSignatureAssemblerTest {
 
     @Test
     void solanaAssemblerAttachesExternalEd25519SignatureToVersionedTransaction() {
-        byte[] unsigned = new byte[1 + 64 + 3];
+        Ed25519KeyPairGenerator generator = new Ed25519KeyPairGenerator();
+        generator.init(new Ed25519KeyGenerationParameters(new SecureRandom()));
+        AsymmetricCipherKeyPair keyPair = generator.generateKeyPair();
+        byte[] pubBytes = ((Ed25519PublicKeyParameters) keyPair.getPublic()).getEncoded();
+        Ed25519PrivateKeyParameters privKey = (Ed25519PrivateKeyParameters) keyPair.getPrivate();
+
+        // Versioned v0 tx: sigCount=1, 64 zero sig bytes, 4-byte v0 prefix+header, shortvec(1)=1 key, 32-byte fee payer
+        byte[] unsigned = new byte[1 + 64 + 5 + 32];
         unsigned[0] = 1;
         unsigned[65] = (byte) 0x80;
         unsigned[66] = 1;
-        unsigned[67] = 2;
+        unsigned[67] = 0;
+        unsigned[68] = 1;
+        unsigned[69] = 1;
+        System.arraycopy(pubBytes, 0, unsigned, 70, 32);
+
         UnsignedTransaction tx = unsigned("SOL", "SOL", "SOLANA_V0", Base64.getEncoder().encodeToString(unsigned), null, null, "blockhash");
-        CustodyKey key = key("SOL", SigningAlgorithm.ED25519);
+        CustodyKey key = CustodyKey.register("SOL", "alias-SOL", "v1", "TEST", SigningAlgorithm.ED25519, HexFormat.of().formatHex(pubBytes), CustodyKeyStatus.ACTIVE, NOW);
         SolanaVersionedTransactionSignatureAssembler assembler = new SolanaVersionedTransactionSignatureAssembler();
 
         SigningRequest request = assembler.prepare(tx, key);
-        byte[] signature = repeatedBytes(64, (byte) 7);
+        byte[] message = Base64.getDecoder().decode(request.payloadBase64());
+        Ed25519Signer signer = new Ed25519Signer();
+        signer.init(true, privKey);
+        signer.update(message, 0, message.length);
+        byte[] signature = signer.generateSignature();
+
         SignedTransactionDraft signed = assembler.assemble(tx, new SigningResult("TEST", Base64.getEncoder().encodeToString(signature), null, Duration.ZERO), key);
 
         byte[] signedBytes = Base64.getDecoder().decode(signed.serializedPayload());

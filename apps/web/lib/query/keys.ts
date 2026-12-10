@@ -2,6 +2,9 @@ export const queryKeys = {
   session: ["session"] as const,
   authSessions: ["auth", "sessions"] as const,
   balances: ["wallet", "balances"] as const,
+  walletAssets: ["wallet", "assets"] as const,
+  walletWhitelist: ["wallet", "whitelist"] as const,
+  withdrawalAuthorization: (withdrawalId: string) => ["wallet", "withdrawals", withdrawalId, "authorization"] as const,
   depositAddresses: ["wallet", "deposit-addresses"] as const,
   deposits: ["wallet", "deposits"] as const,
   withdrawals: ["wallet", "withdrawals"] as const,
@@ -33,6 +36,11 @@ export const queryKeys = {
   adminAudit: ["admin", "audit"] as const,
   adminMarketControls: ["admin", "markets"] as const,
   adminPendingWithdrawals: ["admin", "withdrawals", "pending"] as const,
+  adminCustodyKeys: ["admin", "custody", "keys"] as const,
+  adminBroadcasts: ["admin", "broadcasts"] as const,
+  adminStuckBroadcasts: ["admin", "stuck-transactions"] as const,
+  adminRpcHealth: ["admin", "blockchain", "health"] as const,
+  adminBlockchainIncidents: ["admin", "blockchain", "incidents"] as const,
   reconciliationReports: ["admin", "reconciliation", "reports"] as const,
   reconciliationDiscrepancies: ["admin", "reconciliation", "discrepancies"] as const
 };

@@ -3,6 +3,7 @@ package com.helium.core.admin.application;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.helium.core.wallet.application.KeyRotationService;
 import com.helium.core.wallet.domain.SigningAlgorithm;
+import com.helium.core.wallet.domain.WalletValidationException;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -21,13 +22,18 @@ public class CustodyKeyRotationCommandHandler implements GovernanceCommandHandle
 
     @Override
     public void execute(JsonNode payload) {
-        String assetCode = payload.path("assetCode").asText();
-        String newKeyAlias = payload.path("newKeyAlias").asText();
-        String newKeyVersion = payload.path("newKeyVersion").asText();
-        String provider = payload.path("provider").asText("LOCAL");
-        String algorithmStr = payload.path("algorithm").asText("ECDSA_SECP256K1");
-        SigningAlgorithm algorithm = SigningAlgorithm.valueOf(algorithmStr);
-        String publicKeyHex = payload.path("publicKeyHex").asText();
+        String assetCode = requiredText(payload, "assetCode");
+        String newKeyAlias = requiredText(payload, "newKeyAlias");
+        String newKeyVersion = requiredText(payload, "newKeyVersion");
+        String provider = requiredText(payload, "provider");
+        String algorithmStr = requiredText(payload, "algorithm");
+        SigningAlgorithm algorithm;
+        try {
+            algorithm = SigningAlgorithm.valueOf(algorithmStr.trim().toUpperCase());
+        } catch (IllegalArgumentException ex) {
+            throw new WalletValidationException("invalid signing algorithm: " + algorithmStr);
+        }
+        String publicKeyHex = payload.path("publicKeyHex").asText("");
         String actorId = payload.path("actorId").asText("GOVERNANCE");
 
         keyRotationService.rotateActiveKey(
@@ -39,5 +45,13 @@ public class CustodyKeyRotationCommandHandler implements GovernanceCommandHandle
             publicKeyHex,
             actorId
         );
+    }
+
+    private static String requiredText(JsonNode payload, String field) {
+        String val = payload.path(field).asText("");
+        if (val == null || val.isBlank()) {
+            throw new WalletValidationException("custody rotation payload missing required field: " + field);
+        }
+        return val.trim();
     }
 }

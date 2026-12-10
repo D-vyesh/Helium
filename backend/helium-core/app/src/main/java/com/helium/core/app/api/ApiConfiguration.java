@@ -83,8 +83,17 @@ public class ApiConfiguration {
                 .requestMatchers("/ws/**").permitAll()
                 .requestMatchers("/dashboard/**", "/wallet/**", "/trade/**").authenticated()
                 .requestMatchers("/admin/**").hasRole("ADMIN")
-                // Admin endpoints require SCOPE_ADMIN
-                .requestMatchers("/api/v1/admin/**").hasAnyAuthority("SCOPE_ADMIN", "ROLE_ADMIN")
+                // Exchange operations require ops/admin authorities (never regular ROLE_USER)
+                .requestMatchers("/api/v1/exchange-operations/**").hasAnyAuthority(
+                    "SCOPE_ADMIN", "ROLE_ADMIN", "ROLE_TREASURY_ADMIN",
+                    "ROLE_COMPLIANCE_OFFICER", "ROLE_RISK_MANAGER", "ROLE_AUDITOR"
+                )
+                // Admin endpoints accept platform admin and specialized ops authorities
+                .requestMatchers("/api/v1/admin/**").hasAnyAuthority(
+                    "SCOPE_ADMIN", "ROLE_ADMIN", "ROLE_TREASURY_ADMIN",
+                    "ROLE_SECURITY_ADMIN", "ROLE_COMPLIANCE_OFFICER", "ROLE_AUDITOR", "ROLE_RISK_MANAGER"
+                )
+                .requestMatchers("/api/v1/por/**").hasAnyAuthority("SCOPE_READ", "SCOPE_ADMIN", "ROLE_USER", "ROLE_ADMIN")
                 // Trading endpoints require SCOPE_TRADE
                 .requestMatchers("/api/v1/orders/**", "/api/v1/trade/**").hasAnyAuthority("SCOPE_TRADE", "ROLE_USER")
                 // Withdrawal endpoints require SCOPE_WITHDRAW

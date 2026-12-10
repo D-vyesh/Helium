@@ -59,6 +59,11 @@ public class WalletApiController {
         this.whitelistService = whitelistService;
     }
 
+    @GetMapping("/assets")
+    public List<ApiReadService.WalletAssetNetworkDto> assets() {
+        return readService.walletAssets();
+    }
+
     @GetMapping("/balances")
     public List<ApiReadService.BalanceDto> balances() {
         return readService.balances(requireUserId());
@@ -72,6 +77,11 @@ public class WalletApiController {
     @GetMapping("/withdrawals")
     public List<ApiReadService.WithdrawalDto> withdrawals() {
         return readService.withdrawals(requireUserId());
+    }
+
+    @GetMapping("/withdrawals/{withdrawalId}/authorization")
+    public WithdrawalAuthorizationView withdrawalAuthorization(@PathVariable UUID withdrawalId) {
+        return withdrawalAuthorizationService.status(withdrawalId);
     }
 
     @PostMapping("/withdrawals")

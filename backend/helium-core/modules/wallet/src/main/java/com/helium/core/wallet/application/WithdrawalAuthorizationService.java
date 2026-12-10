@@ -37,6 +37,7 @@ public class WithdrawalAuthorizationService {
     private final EmailService emailService;
     private final TotpPort totpPort;
     private final WithdrawalQueueService withdrawalQueueService;
+    private final com.helium.core.wallet.infrastructure.BlockchainNetworkRepository networkRepository;
     private final WalletAuditService auditService;
     private final Clock clock;
     private final String publicBaseUrl;
@@ -54,6 +55,26 @@ public class WithdrawalAuthorizationService {
         Clock clock,
         @Value("${helium.email.base-url:http://localhost:3000}") String publicBaseUrl
     ) {
+        this(
+            authorizationRepository, withdrawalRepository, actorService, userProfilePort,
+            emailService, totpPort, withdrawalQueueService, null, auditService, clock, publicBaseUrl
+        );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WithdrawalAuthorizationService(
+        WithdrawalAuthorizationRepository authorizationRepository,
+        WithdrawalRepository withdrawalRepository,
+        WalletActorService actorService,
+        UserProfilePort userProfilePort,
+        EmailService emailService,
+        TotpPort totpPort,
+        WithdrawalQueueService withdrawalQueueService,
+        com.helium.core.wallet.infrastructure.BlockchainNetworkRepository networkRepository,
+        WalletAuditService auditService,
+        Clock clock,
+        @Value("${helium.email.base-url:http://localhost:3000}") String publicBaseUrl
+    ) {
         this.authorizationRepository = authorizationRepository;
         this.withdrawalRepository = withdrawalRepository;
         this.actorService = actorService;
@@ -61,6 +82,7 @@ public class WithdrawalAuthorizationService {
         this.emailService = emailService;
         this.totpPort = totpPort;
         this.withdrawalQueueService = withdrawalQueueService;
+        this.networkRepository = networkRepository;
         this.auditService = auditService;
         this.clock = clock;
         this.publicBaseUrl = publicBaseUrl.replaceAll("/+$", "");
@@ -120,6 +142,19 @@ public class WithdrawalAuthorizationService {
     }
 
     @Transactional(readOnly = true)
+    public WithdrawalAuthorizationView status(UUID withdrawalId) {
+        UUID userId = actorService.requireCurrentUserId();
+        Withdrawal withdrawal = withdrawalRepository.findById(withdrawalId)
+            .orElseThrow(() -> new WalletValidationException("withdrawal was not found"));
+        if (!withdrawal.userId().equals(userId)) {
+            throw new WalletValidationException("withdrawal does not belong to the authenticated user");
+        }
+        return authorizationRepository.findByWithdrawalId(withdrawalId)
+            .map(WithdrawalAuthorizationService::toView)
+            .orElseGet(() -> new WithdrawalAuthorizationView(withdrawalId, !requiresAuthorization(withdrawal), !requiresAuthorization(withdrawal), null));
+    }
+
+    @Transactional(readOnly = true)
     public void requireConfirmed(Withdrawal withdrawal) {
         if (!requiresAuthorization(withdrawal)) {
             return;
@@ -175,8 +210,13 @@ public class WithdrawalAuthorizationService {
         }
     }
 
-    private static boolean requiresAuthorization(Withdrawal withdrawal) {
-        return NATIVE_ASSETS.contains(withdrawal.assetCode());
+    private boolean requiresAuthorization(Withdrawal withdrawal) {
+        if (networkRepository != null) {
+            return networkRepository.findById(withdrawal.networkCode())
+                .map(n -> NATIVE_ASSETS.contains(n.networkFamily()))
+                .orElseGet(() -> NATIVE_ASSETS.contains(withdrawal.assetCode()) || "USDT".equals(withdrawal.assetCode()));
+        }
+        return NATIVE_ASSETS.contains(withdrawal.assetCode()) || "USDT".equals(withdrawal.assetCode());
     }
 
     private String newRawToken() {

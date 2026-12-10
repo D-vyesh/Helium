@@ -201,6 +201,19 @@ public class BlockchainBroadcast {
         return broadcastedAt;
     }
 
+    public void supersede(String reason) {
+        if (this.status == BlockchainBroadcastStatus.BROADCASTED) {
+            this.status = BlockchainBroadcastStatus.SUPERSEDED;
+            this.errorReason = reason == null ? "superseded by replacement tx" : BlockchainNetwork.requireText(reason, "errorReason", 500);
+        }
+    }
+
+    public void updateFeePaid(BigDecimal actualFeePaid) {
+        if (actualFeePaid != null) {
+            this.feePaid = BlockchainNetwork.requireNonNegative(actualFeePaid, "feePaid");
+        }
+    }
+
     public Instant createdAt() {
         return createdAt;
     }

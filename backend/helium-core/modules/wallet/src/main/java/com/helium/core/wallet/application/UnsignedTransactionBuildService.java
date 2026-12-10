@@ -14,10 +14,13 @@ import com.helium.core.wallet.infrastructure.WithdrawalRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,9 +35,12 @@ public class UnsignedTransactionBuildService {
     private final BlockchainNetworkRepository networkRepository;
     private final UnsignedTransactionRepository unsignedTransactionRepository;
     private final WithdrawalQueueService queueService;
+    private final WithdrawalQueueFailureRecorder failureRecorder;
     private final UnsignedTransactionBuilderRouter router;
     private final WithdrawalAddressValidator addressValidator;
     private final Clock clock;
+    private final int maxRetries;
+    private final BigDecimal maxNativeFeeSlippageMultiplier;
     private final Timer buildTimer;
     private final Counter buildFailures;
     private final Counter buildRetries;
@@ -50,14 +56,38 @@ public class UnsignedTransactionBuildService {
         Clock clock,
         MeterRegistry meterRegistry
     ) {
+        this(
+            withdrawalRepository, queueRepository, networkRepository, unsignedTransactionRepository,
+            queueService, null, router, addressValidator, clock, meterRegistry, 5, BigDecimal.TEN
+        );
+    }
+
+    @Autowired
+    public UnsignedTransactionBuildService(
+        WithdrawalRepository withdrawalRepository,
+        WithdrawalQueueRepository queueRepository,
+        BlockchainNetworkRepository networkRepository,
+        UnsignedTransactionRepository unsignedTransactionRepository,
+        WithdrawalQueueService queueService,
+        WithdrawalQueueFailureRecorder failureRecorder,
+        UnsignedTransactionBuilderRouter router,
+        WithdrawalAddressValidator addressValidator,
+        Clock clock,
+        MeterRegistry meterRegistry,
+        @Value("${helium.wallet.builder.max-retries:5}") int maxRetries,
+        @Value("${helium.wallet.builder.max-fee-slippage-multiplier:10}") BigDecimal maxNativeFeeSlippageMultiplier
+    ) {
         this.withdrawalRepository = withdrawalRepository;
         this.queueRepository = queueRepository;
         this.networkRepository = networkRepository;
         this.unsignedTransactionRepository = unsignedTransactionRepository;
         this.queueService = queueService;
+        this.failureRecorder = failureRecorder;
         this.router = router;
         this.addressValidator = addressValidator;
         this.clock = clock;
+        this.maxRetries = Math.max(1, maxRetries);
+        this.maxNativeFeeSlippageMultiplier = maxNativeFeeSlippageMultiplier == null ? BigDecimal.TEN : maxNativeFeeSlippageMultiplier;
         this.buildTimer = Timer.builder("helium_wallet_transaction_builder_duration_seconds").register(meterRegistry);
         this.buildFailures = Counter.builder("helium_wallet_transaction_builder_failures_total").register(meterRegistry);
         this.buildRetries = Counter.builder("helium_wallet_transaction_builder_retries_total").register(meterRegistry);
@@ -72,29 +102,43 @@ public class UnsignedTransactionBuildService {
         if (queueItem.status() == WithdrawalQueueStatus.BUILD_FAILED) {
             buildRetries.increment();
         }
-        validateBuildRequest(withdrawal, queueItem);
+        BlockchainNetwork network = validateBuildRequest(withdrawal, queueItem);
         queueService.beginTransactionBuild(withdrawal, BUILDER_ACTOR);
         try {
-            UnsignedTransaction existing = unsignedTransactionRepository.findByWithdrawalId(withdrawalId).orElse(null);
+            UnsignedTransaction existing = unsignedTransactionRepository.findByWithdrawalIdAndActiveTrue(withdrawalId).orElse(null);
             if (existing == null) {
-                UnsignedTransactionDraft draft = buildTimer.record(() -> router.requiredBuilder(withdrawal.assetCode()).build(withdrawal, feeTier));
-                if (withdrawal.fee().compareTo(draft.fee()) < 0) {
-                    throw new WalletValidationException("authorized withdrawal fee is insufficient for the live network fee estimate");
+                UnsignedTransactionDraft draft = buildTimer.record(() -> router.requiredBuilder(withdrawal.networkCode()).build(withdrawal, feeTier));
+                // Track live estimate without rejecting temporary gas spikes on native coins; protect against runaway fee spikes
+                withdrawal.recordNetworkFeeEstimate(draft.fee());
+                if (!network.isToken() && withdrawal.fee().signum() > 0) {
+                    BigDecimal hardCap = withdrawal.fee().multiply(maxNativeFeeSlippageMultiplier);
+                    if (draft.fee().compareTo(hardCap) > 0) {
+                        throw new WalletValidationException(
+                            "live network fee estimate " + draft.fee() + " exceeds safety cap " + hardCap
+                        );
+                    }
                 }
-                unsignedTransactionRepository.save(UnsignedTransaction.built(
-                    withdrawal.id(), withdrawal.assetCode(), withdrawal.networkCode(), draft.format(), draft.builderVersion(),
-                    draft.serializedPayload(), draft.psbt(), draft.nonce(), draft.recentBlockhash(), draft.fee(), draft.metadata(), clock.instant()
+                int nextAttempt = unsignedTransactionRepository.maxAttemptVersion(withdrawal.id()) + 1;
+                unsignedTransactionRepository.save(UnsignedTransaction.builtAttempt(
+                    withdrawal.id(), nextAttempt, withdrawal.assetCode(), withdrawal.networkCode(), draft.format(), draft.builderVersion(),
+                    draft.serializedPayload(), draft.psbt(), draft.nonce(), draft.recentBlockhash(), draft.durableNonceAccount(),
+                    draft.fee(), draft.metadata(), clock.instant()
                 ));
             }
             queueService.markTransactionBuilt(withdrawal, BUILDER_ACTOR);
         } catch (RuntimeException exception) {
             buildFailures.increment();
-            queueService.markBuildFailed(withdrawal, BUILDER_ACTOR, conciseReason(exception));
-            log.warn("Unsigned transaction build failed for withdrawal {}", withdrawal.id(), exception);
+            String reason = conciseReason(exception);
+            log.warn("Unsigned transaction build failed for withdrawal {}: {}", withdrawal.id(), reason, exception);
+            if (failureRecorder != null) {
+                failureRecorder.recordBuildFailure(withdrawal.id(), BUILDER_ACTOR, reason, maxRetries);
+            } else {
+                queueService.markBuildFailed(withdrawal, BUILDER_ACTOR, reason);
+            }
         }
     }
 
-    private void validateBuildRequest(Withdrawal withdrawal, WithdrawalQueueItem queueItem) {
+    private BlockchainNetwork validateBuildRequest(Withdrawal withdrawal, WithdrawalQueueItem queueItem) {
         if (withdrawal.status() != WithdrawalStatus.APPROVED) {
             throw new WalletValidationException("withdrawal must be approved before building a transaction");
         }
@@ -107,6 +151,7 @@ public class UnsignedTransactionBuildService {
             throw new WalletValidationException("withdrawal network is not enabled for this asset");
         }
         addressValidator.validate(withdrawal.assetCode(), withdrawal.networkCode(), withdrawal.destinationAddress());
+        return network;
     }
 
     private static String conciseReason(RuntimeException exception) {

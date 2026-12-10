@@ -36,7 +36,7 @@ class UnsignedTransactionBuilderTest {
         UnsignedTransactionDraft draft = builder.build(withdrawal("ETH", "ETH", ETH_DESTINATION, "1.250000000000000000", "0.020000000000000000"), FeeTier.FAST);
 
         assertThat(draft.format()).isEqualTo("EIP1559_JSON");
-        assertThat(draft.builderVersion()).isEqualTo("eth-eip1559-v1");
+        assertThat(draft.builderVersion()).isEqualTo("eth-eip1559-v2");
         assertThat(draft.serializedPayload()).contains(
             "\"type\":\"EIP-1559\"",
             "\"chainId\":\"1\"",
@@ -44,6 +44,7 @@ class UnsignedTransactionBuilderTest {
             "\"gasLimit\":\"21000\"",
             "\"maxFeePerGas\":\"35000000000\"",
             "\"maxPriorityFeePerGas\":\"1500000000\"",
+            "\"from\":\"" + ETH_SOURCE + "\"",
             "\"to\":\"" + ETH_DESTINATION + "\"",
             "\"value\":\"1250000000000000000\"",
             "\"data\":\"0x\""
@@ -65,7 +66,7 @@ class UnsignedTransactionBuilderTest {
         byte[] serialized = Base64.getDecoder().decode(draft.serializedPayload());
 
         assertThat(draft.format()).isEqualTo("SOLANA_V0");
-        assertThat(draft.builderVersion()).isEqualTo("solana-v0-v1");
+        assertThat(draft.builderVersion()).isEqualTo("solana-v0-v2");
         assertThat(draft.recentBlockhash()).isEqualTo(SOL_FEE_PAYER);
         assertThat(draft.fee()).isEqualByComparingTo("0.000005");
         assertThat(draft.nonce()).isNull();
@@ -151,9 +152,16 @@ class UnsignedTransactionBuilderTest {
 
         @Override
         public Eip1559BuildData transactionData(String from, String to, BigInteger valueWei) {
+            return transactionData(from, to, valueWei, "0x", FeeTier.MEDIUM);
+        }
+
+        @Override
+        public Eip1559BuildData transactionData(String from, String to, BigInteger valueWei, String dataHex, FeeTier feeTier) {
             assertThat(from).isEqualTo(ETH_SOURCE);
             assertThat(to).isEqualTo(ETH_DESTINATION);
             assertThat(valueWei).isEqualTo(new BigInteger("1250000000000000000"));
+            assertThat(dataHex).isEqualTo("0x");
+            assertThat(feeTier).isEqualTo(FeeTier.FAST);
             return new Eip1559BuildData(
                 BigInteger.ONE,
                 BigInteger.valueOf(7),
@@ -186,6 +194,17 @@ class UnsignedTransactionBuilderTest {
         }
 
         @Override
+        public BigDecimal estimatePriorityFeeLamports(List<String> writableAccounts, int percentile) {
+            assertThat(writableAccounts).contains(SOL_FEE_PAYER, SOL_DESTINATION);
+            return BigDecimal.TEN;
+        }
+
+        @Override
+        public long getMinimumBalanceForRentExemption(int dataLength) {
+            return 890_880L;
+        }
+
+        @Override
         public BigDecimal getFeeForMessage(byte[] compiledMessage) {
             assertThat(compiledMessage).isNotEmpty();
             return new BigDecimal("0.000005");
@@ -193,7 +212,7 @@ class UnsignedTransactionBuilderTest {
 
         @Override
         public BigDecimal getBalance(String address) {
-            assertThat(address).isEqualTo(SOL_FEE_PAYER);
+            assertThat(address).isIn(SOL_FEE_PAYER, SOL_DESTINATION);
             return BigDecimal.ONE;
         }
     }

@@ -109,12 +109,49 @@ public class ApiReadService {
 
     @Transactional(readOnly = true)
     public List<WithdrawalDto> withdrawals(UUID userId) {
-        return withdrawals("where user_id = ?", userId);
+        return withdrawals("where w.user_id = ?", userId);
     }
 
     @Transactional(readOnly = true)
     public List<WithdrawalDto> pendingWithdrawals() {
-        return withdrawals("where status in ('REQUESTED', 'APPROVED')");
+        return withdrawals("where w.status in ('REQUESTED', 'APPROVED')");
+    }
+
+    @Transactional(readOnly = true)
+    public List<WalletAssetNetworkDto> walletAssets() {
+        return jdbcTemplate.query(
+            """
+            select a.code as asset,
+                   n.network_code as network,
+                   n.display_name,
+                   n.network_family,
+                   a.scale,
+                   n.minimum_withdrawal,
+                   n.withdrawal_fee,
+                   n.required_confirmations,
+                   (a.deposit_enabled and n.deposit_enabled) as deposit_enabled,
+                   (a.withdrawal_enabled and n.withdrawal_enabled) as withdrawal_enabled,
+                   (n.token_contract_address is not null) as is_token,
+                   n.explorer_tx_url_template
+            from wallet_assets a
+            join wallet_blockchain_networks n on n.asset_code = a.code
+            order by a.code, n.network_code
+            """,
+            (rs, rowNum) -> new WalletAssetNetworkDto(
+                rs.getString("asset"),
+                rs.getString("network"),
+                rs.getString("display_name"),
+                rs.getString("network_family"),
+                rs.getInt("scale"),
+                rs.getBigDecimal("minimum_withdrawal"),
+                rs.getBigDecimal("withdrawal_fee"),
+                rs.getInt("required_confirmations"),
+                rs.getBoolean("deposit_enabled"),
+                rs.getBoolean("withdrawal_enabled"),
+                rs.getBoolean("is_token"),
+                rs.getString("explorer_tx_url_template")
+            )
+        );
     }
 
     @Transactional(readOnly = true)
@@ -267,10 +304,12 @@ public class ApiReadService {
     private List<WithdrawalDto> withdrawals(String whereClause, Object... args) {
         return jdbcTemplate.query(
             """
-            select id, client_request_id, user_id, asset_code, network_code, destination_address, destination_memo,
-                   amount, fee, status, requested_at, broadcast_tx_hash
-            from wallet_withdrawals
-            """ + whereClause + " order by requested_at desc",
+            select w.id, w.client_request_id, w.user_id, w.asset_code, w.network_code, w.destination_address, w.destination_memo,
+                   w.amount, w.fee, w.status, w.requested_at, w.broadcast_tx_hash,
+                   q.status as queue_status, coalesce(q.last_error, w.failure_reason) as queue_error
+            from wallet_withdrawals w
+            left join wallet_withdrawal_queue q on q.withdrawal_id = w.id
+            """ + whereClause + " order by w.requested_at desc",
             (rs, rowNum) -> new WithdrawalDto(
                 rs.getObject("id", UUID.class),
                 rs.getString("client_request_id"),
@@ -283,7 +322,9 @@ public class ApiReadService {
                 rs.getBigDecimal("fee"),
                 rs.getString("status"),
                 rs.getTimestamp("requested_at").toInstant(),
-                rs.getString("broadcast_tx_hash")
+                rs.getString("broadcast_tx_hash"),
+                rs.getString("queue_status"),
+                rs.getString("queue_error")
             ),
             args
         );
@@ -312,7 +353,8 @@ public class ApiReadService {
     public record UserDto(UUID id, String email, String displayName, String status, boolean emailVerified, boolean mfaEnabled, Set<String> roles, Instant createdAt) {}
     public record BalanceDto(String asset, BigDecimal available, BigDecimal locked) {}
     public record DepositDto(UUID id, String asset, String network, String txHash, int outputIndex, BigDecimal amount, int confirmations, String status, Instant createdAt) {}
-    public record WithdrawalDto(UUID id, String clientRequestId, UUID userId, String asset, String network, String destination, String memo, BigDecimal amount, BigDecimal fee, String status, Instant createdAt, String txHash) {}
+    public record WithdrawalDto(UUID id, String clientRequestId, UUID userId, String asset, String network, String destination, String memo, BigDecimal amount, BigDecimal fee, String status, Instant createdAt, String txHash, String queueStatus, String queueError) {}
+    public record WalletAssetNetworkDto(String asset, String network, String displayName, String networkFamily, int scale, BigDecimal minimumWithdrawal, BigDecimal withdrawalFee, int requiredConfirmations, boolean depositEnabled, boolean withdrawalEnabled, boolean token, String explorerTxUrlTemplate) {}
     public record AddressDto(UUID id, String asset, String network, String address, String memo, String status, Instant createdAt) {}
     public record TradeDto(String executionId, String market, String side, BigDecimal price, BigDecimal quantity, BigDecimal fee, Instant time) {}
     public record OrderExecutionSummary(BigDecimal filledQuantity, BigDecimal averagePrice, Instant lastExecutionAt) {}

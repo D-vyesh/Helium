@@ -2,6 +2,7 @@ package com.helium.core.app.api;
 
 import com.helium.core.admin.domain.AdminValidationException;
 import com.helium.core.authuser.domain.AuthValidationException;
+import com.helium.core.wallet.domain.WalletValidationException;
 import jakarta.validation.ConstraintViolationException;
 import java.net.URI;
 import org.springframework.http.HttpStatus;
@@ -13,8 +14,18 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
 
-@RestControllerAdvice(basePackages = "com.helium.core.app.api")
+@RestControllerAdvice(basePackages = {
+    "com.helium.core.app.api",
+    "com.helium.core.wallet.api",
+    "com.helium.core.ledger.api",
+    "com.helium.core.admin.api",
+    "com.helium.core.compliance.api"
+})
 public class ApiExceptionHandler {
+    @ExceptionHandler(WalletValidationException.class)
+    ResponseEntity<ProblemDetail> walletValidation(WalletValidationException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "Wallet validation failed", exception.getMessage());
+    }
     @ExceptionHandler(ApiUnauthorizedException.class)
     ResponseEntity<ProblemDetail> unauthorized(ApiUnauthorizedException exception) {
         return problem(HttpStatus.UNAUTHORIZED, "Authentication required", exception.getMessage());

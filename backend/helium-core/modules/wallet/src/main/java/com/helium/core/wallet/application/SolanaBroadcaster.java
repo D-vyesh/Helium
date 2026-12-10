@@ -6,7 +6,9 @@ import com.helium.core.wallet.infrastructure.blockchain.SolanaRpcClient;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
+import org.bitcoinj.core.Base58;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -21,7 +23,7 @@ public class SolanaBroadcaster implements BlockchainBroadcastService {
         SolanaRpcClient rpcClient,
         Clock clock,
         @Value("${helium.wallet.solana.broadcast.skip-preflight:false}") boolean skipPreflight,
-        @Value("${helium.wallet.solana.broadcast.commitment:processed}") String commitment
+        @Value("${helium.wallet.solana.broadcast.commitment:confirmed}") String commitment
     ) {
         this.rpcClient = rpcClient;
         this.clock = clock;
@@ -45,9 +47,14 @@ public class SolanaBroadcaster implements BlockchainBroadcastService {
         } catch (IllegalArgumentException exception) {
             throw new WalletValidationException("SOL signed transaction payload must be base64");
         }
+        if (signedTransaction.length < 66) {
+            throw new WalletValidationException("SOL signed transaction payload is truncated");
+        }
+        String localSignature = Base58.encode(Arrays.copyOfRange(signedTransaction, 1, 65));
         Instant start = clock.instant();
-        String signature = rpcClient.sendTransaction(signedTransaction, skipPreflight, commitment);
-        long slot = rpcClient.getSlot();
+        String rpcSignature = rpcClient.sendTransaction(signedTransaction, skipPreflight, commitment);
+        String signature = (rpcSignature == null || rpcSignature.isBlank()) ? localSignature : rpcSignature;
+        long slot = safeSlot();
         Instant now = clock.instant();
         return new BroadcastResult(
             tx.withdrawalId(),
@@ -62,5 +69,13 @@ public class SolanaBroadcaster implements BlockchainBroadcastService {
             Long.toString(slot),
             now
         );
+    }
+
+    private long safeSlot() {
+        try {
+            return rpcClient.getSlot();
+        } catch (RuntimeException ignored) {
+            return 0L;
+        }
     }
 }

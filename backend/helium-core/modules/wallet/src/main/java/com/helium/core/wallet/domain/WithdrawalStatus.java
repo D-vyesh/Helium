@@ -5,6 +5,7 @@ public enum WithdrawalStatus {
     APPROVED,
     REJECTED,
     BROADCASTED,
-    CONFIRMED
+    CONFIRMED,
+    FAILED
 }
 

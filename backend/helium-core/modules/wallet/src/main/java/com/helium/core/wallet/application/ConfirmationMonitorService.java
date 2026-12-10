@@ -13,6 +13,7 @@ import com.helium.core.wallet.domain.WithdrawalReorgEvent;
 import com.helium.core.wallet.domain.WithdrawalStatus;
 import com.helium.core.wallet.infrastructure.BlockchainBroadcastRepository;
 import com.helium.core.wallet.infrastructure.BlockchainNetworkRepository;
+import com.helium.core.wallet.infrastructure.EthNonceLeaseRepository;
 import com.helium.core.wallet.infrastructure.WithdrawalConfirmationRepository;
 import com.helium.core.wallet.infrastructure.WithdrawalQueueRepository;
 import com.helium.core.wallet.infrastructure.WithdrawalReorgEventRepository;
@@ -20,8 +21,12 @@ import com.helium.core.wallet.infrastructure.WithdrawalRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import java.math.BigDecimal;
 import java.time.Clock;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,6 +43,8 @@ public class ConfirmationMonitorService {
     private final BlockchainObservationConsensusService consensusService;
     private final WithdrawalApprovalService approvalService;
     private final WithdrawalQueueService queueService;
+    private final WithdrawalQueueFailureRecorder failureRecorder;
+    private final EthNonceLeaseRepository ethNonceLeaseRepository;
     private final WalletAuditService auditService;
     private final Clock clock;
     private final Timer confirmationLatency;
@@ -58,6 +65,30 @@ public class ConfirmationMonitorService {
         Clock clock,
         MeterRegistry meterRegistry
     ) {
+        this(
+            withdrawalRepository, queueRepository, broadcastRepository, confirmationRepository,
+            reorgEventRepository, networkRepository, consensusService, approvalService,
+            queueService, null, null, auditService, clock, meterRegistry
+        );
+    }
+
+    @Autowired
+    public ConfirmationMonitorService(
+        WithdrawalRepository withdrawalRepository,
+        WithdrawalQueueRepository queueRepository,
+        BlockchainBroadcastRepository broadcastRepository,
+        WithdrawalConfirmationRepository confirmationRepository,
+        WithdrawalReorgEventRepository reorgEventRepository,
+        BlockchainNetworkRepository networkRepository,
+        BlockchainObservationConsensusService consensusService,
+        WithdrawalApprovalService approvalService,
+        WithdrawalQueueService queueService,
+        WithdrawalQueueFailureRecorder failureRecorder,
+        EthNonceLeaseRepository ethNonceLeaseRepository,
+        WalletAuditService auditService,
+        Clock clock,
+        MeterRegistry meterRegistry
+    ) {
         this.withdrawalRepository = withdrawalRepository;
         this.queueRepository = queueRepository;
         this.broadcastRepository = broadcastRepository;
@@ -67,6 +98,8 @@ public class ConfirmationMonitorService {
         this.consensusService = consensusService;
         this.approvalService = approvalService;
         this.queueService = queueService;
+        this.failureRecorder = failureRecorder;
+        this.ethNonceLeaseRepository = ethNonceLeaseRepository;
         this.auditService = auditService;
         this.clock = clock;
         this.confirmationLatency = Timer.builder("helium_wallet_confirmation_latency_seconds").register(meterRegistry);
@@ -80,12 +113,11 @@ public class ConfirmationMonitorService {
             .orElseThrow(() -> new WalletValidationException("withdrawal was not found"));
         WithdrawalQueueItem queueItem = queueRepository.findByWithdrawalIdForUpdate(withdrawalId)
             .orElseThrow(() -> new WalletValidationException("withdrawal queue item was not found"));
-        if (queueItem.status() == WithdrawalQueueStatus.CONFIRMATION_FAILED) {
+        if (queueItem.status() == WithdrawalQueueStatus.CONFIRMATION_FAILED
+            || queueItem.status() == WithdrawalQueueStatus.BROADCASTED
+            || queueItem.status() == WithdrawalQueueStatus.PENDING_CONFIRMATIONS) {
             queueService.beginConfirming(withdrawal, CONFIRMATION_ACTOR);
-        } else if (queueItem.status() == WithdrawalQueueStatus.BROADCASTED) {
-            queueService.beginConfirming(withdrawal, CONFIRMATION_ACTOR);
-        } else if (queueItem.status() != WithdrawalQueueStatus.CONFIRMING
-            && queueItem.status() != WithdrawalQueueStatus.BROADCASTED) {
+        } else if (queueItem.status() != WithdrawalQueueStatus.CONFIRMING) {
             throw new WalletValidationException("withdrawal queue is not ready for confirmation monitoring");
         }
         BlockchainBroadcast broadcast = broadcastRepository
@@ -102,8 +134,12 @@ public class ConfirmationMonitorService {
             String reason = conciseReason(exception);
             confirmationRepository.findByWithdrawalId(withdrawal.id()).ifPresent(confirmation ->
                 confirmation.markFailed(reason, clock.instant()));
-            auditService.record(WalletAuditEventType.WITHDRAWAL_CONFIRMATION_FAILED, withdrawal.id(), CONFIRMATION_ACTOR, reason);
-            queueService.markConfirmationFailed(withdrawal, CONFIRMATION_ACTOR, reason);
+            if (failureRecorder != null) {
+                failureRecorder.recordConfirmationFailure(withdrawal.id(), CONFIRMATION_ACTOR, reason);
+            } else {
+                auditService.record(WalletAuditEventType.WITHDRAWAL_CONFIRMATION_FAILED, withdrawal.id(), CONFIRMATION_ACTOR, reason);
+                queueService.markConfirmationFailed(withdrawal, CONFIRMATION_ACTOR, reason);
+            }
         }
     }
 
@@ -123,6 +159,16 @@ public class ConfirmationMonitorService {
             )));
         int previous = confirmation.confirmations();
         if (!consensus.agreed()) {
+            if (consensus.status() == BlockchainConsensusStatus.ON_CHAIN_FAILED) {
+                String reason = consensus.reason() == null ? "transaction reverted on-chain" : consensus.reason();
+                confirmation.markFailed(reason, clock.instant());
+                if (failureRecorder != null) {
+                    failureRecorder.recordOnChainReverted(withdrawal.id(), CONFIRMATION_ACTOR, reason);
+                } else {
+                    queueService.markRevertedOnChain(withdrawal, CONFIRMATION_ACTOR, reason);
+                }
+                return;
+            }
             if (consensus.status() == BlockchainConsensusStatus.TRANSACTION_NOT_FOUND && previous > 0) {
                 recordReorg(withdrawal, confirmation, broadcast.txHash(), previous, 0);
             } else if (consensus.status() == BlockchainConsensusStatus.PROVIDER_DISAGREEMENT
@@ -135,6 +181,7 @@ public class ConfirmationMonitorService {
             }
             return;
         }
+        captureFeePaid(withdrawal, broadcast, consensus);
         long observed = consensus.confirmations();
         if (observed < 0 || observed < previous) {
             recordReorg(withdrawal, confirmation, broadcast.txHash(), previous, Math.max(0, (int) observed));
@@ -160,8 +207,40 @@ public class ConfirmationMonitorService {
         if (confirmation.confirmations() >= network.requiredConfirmations()
             && withdrawal.status() == WithdrawalStatus.BROADCASTED) {
             approvalService.confirm(new ConfirmWithdrawalCommand(withdrawal.id()));
+            markEthLeaseConfirmed(withdrawal.id());
             queueService.markConfirmed(withdrawal, CONFIRMATION_ACTOR);
         }
+    }
+
+    private void captureFeePaid(
+        Withdrawal withdrawal,
+        BlockchainBroadcast broadcast,
+        BlockchainObservationConsensus consensus
+    ) {
+        BigDecimal feePaid = consensus.observations().stream()
+            .filter(BlockchainTransactionObservation::observed)
+            .map(BlockchainTransactionObservation::feePaid)
+            .filter(Objects::nonNull)
+            .findFirst()
+            .orElse(null);
+        if (feePaid != null) {
+            broadcast.updateFeePaid(feePaid);
+            broadcastRepository.save(broadcast);
+            withdrawal.recordActualFeePaid(feePaid);
+            withdrawalRepository.save(withdrawal);
+        }
+    }
+
+    private void markEthLeaseConfirmed(UUID withdrawalId) {
+        if (ethNonceLeaseRepository == null) {
+            return;
+        }
+        ethNonceLeaseRepository.findFirstByWithdrawalIdAndStatusInOrderByLeasedAtDesc(
+            withdrawalId, List.of("LEASED", "BROADCASTED")
+        ).ifPresent(lease -> {
+            lease.markConfirmed(clock.instant());
+            ethNonceLeaseRepository.save(lease);
+        });
     }
 
     private void recordReorg(

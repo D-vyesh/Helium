@@ -105,7 +105,7 @@ public class CustodyKey {
             throw new WalletValidationException("retired custody keys cannot be moved to verify-only");
         }
         this.status = CustodyKeyStatus.VERIFY_ONLY;
-        this.retiredAt = Objects.requireNonNull(now, "now");
+        this.retiredAt = null;
     }
 
     public void retire(Instant now) {

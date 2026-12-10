@@ -6,21 +6,24 @@ import com.helium.core.wallet.domain.Withdrawal;
 import com.helium.core.wallet.domain.WithdrawalQueueItem;
 import com.helium.core.wallet.domain.WithdrawalQueueStatus;
 import com.helium.core.wallet.domain.WithdrawalQueueTransition;
+import com.helium.core.wallet.infrastructure.BlockchainNetworkRepository;
 import com.helium.core.wallet.infrastructure.WithdrawalQueueRepository;
 import com.helium.core.wallet.infrastructure.WithdrawalQueueTransitionRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class WithdrawalQueueService {
-    private static final Set<String> NATIVE_ASSETS = Set.of("BTC", "ETH", "SOL");
+    private static final Set<String> ONCHAIN_FAMILIES = Set.of("BTC", "ETH", "SOL");
 
     private final WithdrawalQueueRepository queueRepository;
     private final WithdrawalQueueTransitionRepository transitionRepository;
+    private final BlockchainNetworkRepository networkRepository;
     private final WalletAuditService auditService;
     private final Clock clock;
 
@@ -30,8 +33,20 @@ public class WithdrawalQueueService {
         WalletAuditService auditService,
         Clock clock
     ) {
+        this(queueRepository, transitionRepository, null, auditService, clock);
+    }
+
+    @Autowired
+    public WithdrawalQueueService(
+        WithdrawalQueueRepository queueRepository,
+        WithdrawalQueueTransitionRepository transitionRepository,
+        BlockchainNetworkRepository networkRepository,
+        WalletAuditService auditService,
+        Clock clock
+    ) {
         this.queueRepository = queueRepository;
         this.transitionRepository = transitionRepository;
+        this.networkRepository = networkRepository;
         this.auditService = auditService;
         this.clock = clock;
     }
@@ -61,6 +76,11 @@ public class WithdrawalQueueService {
     }
 
     @Transactional
+    public void markCancelled(Withdrawal withdrawal, String actorId, String reason) {
+        transition(withdrawal, WithdrawalQueueStatus.CANCELLED, actorId, reason);
+    }
+
+    @Transactional
     public void beginTransactionBuild(Withdrawal withdrawal, String actorId) {
         transition(withdrawal, WithdrawalQueueStatus.BUILDING_TRANSACTION, actorId, "building unsigned transaction");
     }
@@ -77,6 +97,11 @@ public class WithdrawalQueueService {
     }
 
     @Transactional
+    public void markAwaitingOfflineSignature(Withdrawal withdrawal, String actorId, String reason) {
+        transition(withdrawal, WithdrawalQueueStatus.AWAITING_OFFLINE_SIGNATURE, actorId, reason);
+    }
+
+    @Transactional
     public void markSigned(Withdrawal withdrawal, String actorId) {
         transition(withdrawal, WithdrawalQueueStatus.SIGNED, actorId, "signed transaction persisted");
         transition(withdrawal, WithdrawalQueueStatus.WAITING_BROADCAST, actorId, "awaiting broadcast queue");
@@ -85,6 +110,11 @@ public class WithdrawalQueueService {
     @Transactional
     public void beginBroadcast(Withdrawal withdrawal, String actorId) {
         transition(withdrawal, WithdrawalQueueStatus.BROADCASTING, actorId, "broadcasting signed transaction");
+    }
+
+    @Transactional
+    public void requestRebuild(Withdrawal withdrawal, String actorId, String reason) {
+        transition(withdrawal, WithdrawalQueueStatus.WAITING_SIGN, actorId, reason);
     }
 
     @Transactional
@@ -161,6 +191,11 @@ public class WithdrawalQueueService {
     }
 
     @Transactional
+    public void markRevertedOnChain(Withdrawal withdrawal, String actorId, String reason) {
+        transition(withdrawal, WithdrawalQueueStatus.REVERTED_ON_CHAIN, actorId, reason);
+    }
+
+    @Transactional
     public void markChainReviewRequired(Withdrawal withdrawal, String actorId, String reason) {
         transition(withdrawal, WithdrawalQueueStatus.CHAIN_REVIEW_REQUIRED, actorId, reason);
     }
@@ -188,8 +223,13 @@ public class WithdrawalQueueService {
         transitionRepository.save(WithdrawalQueueTransition.record(item.id(), item.status(), actorId, reason, clock.instant()));
     }
 
-    private static boolean requiresQueue(Withdrawal withdrawal) {
-        return NATIVE_ASSETS.contains(withdrawal.assetCode());
+    private boolean requiresQueue(Withdrawal withdrawal) {
+        if (networkRepository != null) {
+            return networkRepository.findById(withdrawal.networkCode())
+                .map(n -> ONCHAIN_FAMILIES.contains(n.networkFamily()))
+                .orElseGet(() -> Set.of("BTC", "ETH", "SOL", "USDT").contains(withdrawal.assetCode()));
+        }
+        return Set.of("BTC", "ETH", "SOL", "USDT").contains(withdrawal.assetCode());
     }
 
     private static Duration backoff(int priorAttempts) {

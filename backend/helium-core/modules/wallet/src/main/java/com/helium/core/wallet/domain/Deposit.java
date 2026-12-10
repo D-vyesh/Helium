@@ -241,4 +241,16 @@ public class Deposit {
     public UUID ledgerTransactionId() {
         return ledgerTransactionId;
     }
+
+    public UUID depositAddressId() {
+        return depositAddressId;
+    }
+
+    public Instant confirmedAt() {
+        return confirmedAt;
+    }
+
+    public Instant postedAt() {
+        return postedAt;
+    }
 }

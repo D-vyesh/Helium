@@ -86,6 +86,18 @@ public class Withdrawal {
     @Column(name = "confirmed_at")
     private Instant confirmedAt;
 
+    @Column(name = "actual_fee_paid", precision = 38, scale = 18)
+    private BigDecimal actualFeePaid;
+
+    @Column(name = "network_fee_estimate", precision = 38, scale = 18)
+    private BigDecimal networkFeeEstimate;
+
+    @Column(name = "failure_reason", length = 500)
+    private String failureReason;
+
+    @Column(name = "failed_at")
+    private Instant failedAt;
+
     @Version
     @Column(name = "version", nullable = false)
     private long version;
@@ -181,6 +193,31 @@ public class Withdrawal {
         this.confirmedAt = Objects.requireNonNull(now, "now");
     }
 
+    public void failAndRelease(String actorId, String reason, UUID releaseLedgerTransactionId, Instant now) {
+        if (status != WithdrawalStatus.APPROVED && status != WithdrawalStatus.BROADCASTED && status != WithdrawalStatus.REQUESTED) {
+            throw new WalletValidationException("withdrawal cannot transition to FAILED from " + status);
+        }
+        BlockchainNetwork.requireText(actorId, "actorId", 120);
+        this.failureReason = BlockchainNetwork.requireText(reason, "reason", 500);
+        this.releaseLedgerTransactionId = Objects.requireNonNull(releaseLedgerTransactionId, "releaseLedgerTransactionId");
+        this.failedAt = Objects.requireNonNull(now, "now");
+        this.status = WithdrawalStatus.FAILED;
+    }
+
+    public void recordNetworkFeeEstimate(BigDecimal estimate) {
+        this.networkFeeEstimate = estimate == null ? null : BlockchainNetwork.requireNonNegative(estimate, "networkFeeEstimate");
+    }
+
+    public void recordActualFeePaid(BigDecimal feePaid) {
+        this.actualFeePaid = feePaid == null ? null : BlockchainNetwork.requireNonNegative(feePaid, "actualFeePaid");
+    }
+
+    public void replaceBroadcastTxHash(String txHash, Instant now) {
+        requireStatus(WithdrawalStatus.BROADCASTED);
+        this.broadcastTxHash = BlockchainNetwork.requireText(txHash, "txHash", 160);
+        this.broadcastedAt = Objects.requireNonNull(now, "now");
+    }
+
     public UUID id() {
         return id;
     }
@@ -231,6 +268,22 @@ public class Withdrawal {
 
     public String broadcastTxHash() {
         return broadcastTxHash;
+    }
+
+    public BigDecimal actualFeePaid() {
+        return actualFeePaid;
+    }
+
+    public BigDecimal networkFeeEstimate() {
+        return networkFeeEstimate;
+    }
+
+    public String failureReason() {
+        return failureReason;
+    }
+
+    public Instant failedAt() {
+        return failedAt;
     }
 
     private void requireStatus(WithdrawalStatus expected) {

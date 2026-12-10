@@ -32,13 +32,24 @@ public class BitcoinRpcClient {
     private final CircuitBreakerClient circuitBreaker;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private final String defaultWalletName;
 
     public BitcoinRpcClient(CircuitBreakerClient circuitBreaker, ObjectMapper objectMapper) {
+        this(circuitBreaker, objectMapper, "");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public BitcoinRpcClient(
+        CircuitBreakerClient circuitBreaker,
+        ObjectMapper objectMapper,
+        @org.springframework.beans.factory.annotation.Value("${helium.wallet.btc.wallet-name:}") String defaultWalletName
+    ) {
         this.circuitBreaker = circuitBreaker;
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+        this.defaultWalletName = defaultWalletName == null ? "" : defaultWalletName.trim();
     }
 
     public String getNewAddress() {
@@ -53,15 +64,23 @@ public class BitcoinRpcClient {
     }
 
     public String sendRawTransaction(byte[] signedTx) {
+        String hex = rawTransactionHex(signedTx);
         return circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
             log.debug("Executing sendrawtransaction on node {}", nodeUrl);
-            return rpc(nodeUrl, "sendrawtransaction", List.of(rawTransactionHex(signedTx))).asText();
+            try {
+                return rpc(nodeUrl, defaultWalletName, "sendrawtransaction", List.of(hex)).asText();
+            } catch (BitcoinRpcException ex) {
+                if (ex.code() == -27 || (ex.getMessage() != null && ex.getMessage().toLowerCase(Locale.ROOT).contains("already in block chain"))) {
+                    return computeTxIdFromHex(hex);
+                }
+                throw ex;
+            }
         });
     }
 
     public FinalizedPsbt finalizePsbt(String signedPsbt) {
         return circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
-            JsonNode result = rpc(nodeUrl, "finalizepsbt", List.<Object>of(
+            JsonNode result = rpc(nodeUrl, defaultWalletName, "finalizepsbt", List.<Object>of(
                 BlockchainRpcText.require(signedPsbt, "signedPsbt"),
                 true
             ));
@@ -75,6 +94,12 @@ public class BitcoinRpcClient {
             }
             return new FinalizedPsbt(hex);
         });
+    }
+
+    private static String computeTxIdFromHex(String rawHex) {
+        byte[] raw = org.bitcoinj.core.Utils.HEX.decode(rawHex);
+        org.bitcoinj.core.Transaction tx = new org.bitcoinj.core.Transaction(org.bitcoinj.params.MainNetParams.get(), raw);
+        return tx.getTxId().toString();
     }
 
     public long getConfirmations(String txHash) {
@@ -155,6 +180,40 @@ public class BitcoinRpcClient {
         });
     }
 
+    public void importWatchAddress(String walletName, String address, String label) {
+        if (walletName == null || walletName.isBlank()) {
+            return;
+        }
+        String descriptor = "addr(" + BlockchainRpcText.require(address, "address") + ")";
+        circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
+            JsonNode info = rpc(nodeUrl, null, "getdescriptorinfo", List.<Object>of(descriptor));
+            String checksumDescriptor = info.path("descriptor").asText(descriptor);
+            Map<String, Object> importRequest = new java.util.LinkedHashMap<>();
+            importRequest.put("desc", checksumDescriptor);
+            importRequest.put("timestamp", "now");
+            importRequest.put("watchonly", true);
+            if (label != null && !label.isBlank()) {
+                importRequest.put("label", label.trim());
+            }
+            JsonNode res = rpc(nodeUrl, walletName, "importdescriptors", List.<Object>of(List.of(importRequest)));
+            if (res.isArray() && !res.isEmpty() && !res.path(0).path("success").asBoolean(true)) {
+                throw new IllegalStateException("Bitcoin importdescriptors failed: " + res.path(0).path("error"));
+            }
+            return null;
+        });
+    }
+
+    public void verifyChainIdentity(String expectedChain) {
+        if (expectedChain == null || expectedChain.isBlank()) {
+            return;
+        }
+        String actual = circuitBreaker.executeWithHedging("BTC", nodeUrl ->
+            rpc(nodeUrl, "getblockchaininfo", List.of()).path("chain").asText(), 1_000);
+        if (!expectedChain.trim().equalsIgnoreCase(actual)) {
+            throw new IllegalStateException("Bitcoin chain mismatch: expected=" + expectedChain + " actual=" + actual);
+        }
+    }
+
     public CanonicalBlockReference getCanonicalBlock(long height) {
         return circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
             String blockHash = rpc(nodeUrl, "getblockhash", List.<Object>of(height)).asText();
@@ -179,8 +238,8 @@ public class BitcoinRpcClient {
     }
 
     /**
-     * Builds an unsigned, funded PSBT in the configured Bitcoin Core wallet. Bitcoin Core performs
-     * real UTXO selection, change creation, fee calculation, locktime assignment, and RBF sequences.
+     * Builds an unsigned, funded PSBT in the configured Bitcoin Core wallet. Converts BTC/kvB to
+     * sat/vB for Bitcoin Core's "fee_rate" parameter and locks selected UTXOs against double-spends.
      */
     public FundedPsbt createFundedPsbt(String destinationAddress, BigDecimal amount, BigDecimal feeRateBtcPerKilobyte, long lockTime) {
         if (amount.compareTo(MIN_NATIVE_SEGWIT_DUST_BTC) < 0) {
@@ -192,15 +251,19 @@ public class BitcoinRpcClient {
         if (feeRateBtcPerKilobyte == null || feeRateBtcPerKilobyte.signum() <= 0) {
             throw new IllegalArgumentException("BTC fee rate must be positive");
         }
+        BigDecimal satPerVbyte = feeRateBtcPerKilobyte
+            .multiply(new BigDecimal("100000"))
+            .max(BigDecimal.ONE)
+            .setScale(3, java.math.RoundingMode.UP);
         return circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
-            Map<String, Object> options = Map.of(
-                "add_inputs", true,
-                "includeWatching", true,
-                "replaceable", true,
-                "change_type", "bech32",
-                "fee_rate", feeRateBtcPerKilobyte
-            );
-            JsonNode result = rpc(nodeUrl, "walletcreatefundedpsbt", List.<Object>of(
+            Map<String, Object> options = new java.util.LinkedHashMap<>();
+            options.put("add_inputs", true);
+            options.put("includeWatching", true);
+            options.put("lockUnspents", true);
+            options.put("replaceable", true);
+            options.put("change_type", "bech32");
+            options.put("fee_rate", satPerVbyte);
+            JsonNode result = rpc(nodeUrl, defaultWalletName, "walletcreatefundedpsbt", List.<Object>of(
                 List.of(),
                 Map.of(destinationAddress, amount),
                 lockTime,
@@ -221,7 +284,12 @@ public class BitcoinRpcClient {
     }
 
     private JsonNode rpc(String nodeUrl, String method, List<Object> params) throws Exception {
-        URI uri = URI.create(nodeUrl);
+        return rpc(nodeUrl, null, method, params);
+    }
+
+    private JsonNode rpc(String nodeUrl, String walletName, String method, List<Object> params) throws Exception {
+        URI baseUri = URI.create(nodeUrl);
+        URI uri = withWalletPath(baseUri, walletName);
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(strippedUserInfo(uri))
             .timeout(Duration.ofSeconds(30))
             .header("Content-Type", "application/json");
@@ -247,6 +315,20 @@ public class BitcoinRpcClient {
             throw new BitcoinRpcException(method, error.path("code").asInt(Integer.MIN_VALUE), error.toString());
         }
         return root.path("result");
+    }
+
+    private static URI withWalletPath(URI uri, String walletName) throws Exception {
+        if (walletName == null || walletName.isBlank()) {
+            return uri;
+        }
+        String cleanWallet = walletName.trim();
+        String existingPath = uri.getPath() == null ? "" : uri.getPath();
+        if (existingPath.endsWith("/wallet/" + cleanWallet)) {
+            return uri;
+        }
+        String nextPath = (existingPath.endsWith("/") ? existingPath.substring(0, existingPath.length() - 1) : existingPath)
+            + "/wallet/" + java.net.URLEncoder.encode(cleanWallet, StandardCharsets.UTF_8);
+        return new URI(uri.getScheme(), uri.getUserInfo(), uri.getHost(), uri.getPort(), nextPath, uri.getQuery(), uri.getFragment());
     }
 
     private static URI strippedUserInfo(URI uri) throws Exception {

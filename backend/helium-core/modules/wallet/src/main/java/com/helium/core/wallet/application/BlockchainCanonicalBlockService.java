@@ -32,6 +32,14 @@ public class BlockchainCanonicalBlockService {
     @Transactional
     public CanonicalBlockObservationResult observe(CanonicalBlockReference reference) {
         String network = BlockchainNetwork.normalizeNetworkCode(reference.network());
+        if (reference.height() > 0 && reference.parentHash() != null) {
+            var parentMismatch = blockRepository.findByNetworkAndHeight(network, reference.height() - 1)
+                .filter(parent -> !parent.blockHash().equals(reference.parentHash()))
+                .map(parent -> recordParentMismatch(network, reference, parent));
+            if (parentMismatch.isPresent()) {
+                return parentMismatch.get();
+            }
+        }
         return blockRepository.findByNetworkAndHeight(network, reference.height())
             .map(existing -> compare(existing, reference))
             .orElseGet(() -> {
@@ -45,6 +53,37 @@ public class BlockchainCanonicalBlockService {
                 ));
                 return CanonicalBlockObservationResult.unchanged();
             });
+    }
+
+    @Transactional
+    public long pruneOlderThan(String network, java.time.Duration retention) {
+        String normalized = BlockchainNetwork.normalizeNetworkCode(network);
+        return blockRepository.deleteByNetworkAndObservedAtBefore(normalized, clock.instant().minus(retention));
+    }
+
+    private CanonicalBlockObservationResult recordParentMismatch(
+        String network,
+        CanonicalBlockReference reference,
+        BlockchainCanonicalBlock storedParent
+    ) {
+        List<BlockchainTransactionObservation> observations = List.of(
+            blockObservation(network, Long.toString(storedParent.height()), "stored-parent", storedParent.blockHash(), storedParent.parentHash(), storedParent.observedAt()),
+            blockObservation(network, Long.toString(reference.height()), "referenced-parent", reference.parentHash(), reference.blockHash(), clock.instant())
+        );
+        incidentService.openIfAbsent(
+            network,
+            "block:" + reference.height() + ":parent",
+            BlockchainConsensusStatus.REORG_SUSPECTED.name(),
+            "CANONICAL_PARENT_LINKAGE",
+            observations
+        );
+        auditService.record(
+            WalletAuditEventType.DEEP_REORG_DETECTED,
+            storedParent.id(),
+            "chain-monitor",
+            network + ":" + reference.height() + ":parent-mismatch"
+        );
+        return CanonicalBlockObservationResult.reorgSuspected(storedParent.blockHash(), reference.parentHash());
     }
 
     private CanonicalBlockObservationResult compare(BlockchainCanonicalBlock existing, CanonicalBlockReference reference) {

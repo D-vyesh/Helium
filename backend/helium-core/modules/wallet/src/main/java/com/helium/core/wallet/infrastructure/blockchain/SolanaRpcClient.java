@@ -105,6 +105,23 @@ public class SolanaRpcClient {
         } else {
             confirmations = 0L;
         }
+        BigDecimal feePaidSol = null;
+        String blockhash = null;
+        try {
+            JsonNode tx = rpc(nodeUrl, "getTransaction", List.<Object>of(signature, Map.of(
+                "encoding", "json",
+                "maxSupportedTransactionVersion", 0
+            )));
+            if (!tx.isMissingNode() && !tx.isNull()) {
+                JsonNode bh = tx.path("transaction").path("message").path("recentBlockhash");
+                blockhash = bh.isTextual() ? bh.asText() : null;
+                if (tx.path("meta").path("fee").canConvertToLong()) {
+                    feePaidSol = BigDecimal.valueOf(tx.path("meta").path("fee").asLong()).movePointLeft(9).stripTrailingZeros();
+                }
+            }
+        } catch (Exception ignored) {
+            // fallback without fee
+        }
         return new BlockchainTransactionObservation(
             "SOL",
             signature,
@@ -112,40 +129,84 @@ public class SolanaRpcClient {
             true,
             !failed && status.path("slot").isNumber(),
             status.path("slot").isNumber() ? status.path("slot").asLong() : null,
-            solanaRecentBlockhash(nodeUrl, signature),
+            blockhash,
             confirmations,
             failed ? "FAILED" : status.path("confirmationStatus").asText("processed").toUpperCase(),
-            observedAt
+            observedAt,
+            feePaidSol
         );
     }
 
     public List<DetectedDeposit> scanSlotRange(long startSlot, long endSlot, Map<String, String> watchedAddresses) {
+        return scanSlotRange(startSlot, endSlot, watchedAddresses, List.of());
+    }
+
+    public List<DetectedDeposit> scanSlotRange(
+        long startSlot,
+        long endSlot,
+        Map<String, String> watchedAddresses,
+        List<com.helium.core.wallet.domain.BlockchainNetwork> splTokenNetworks
+    ) {
         if (endSlot < startSlot || watchedAddresses.isEmpty()) {
             return List.of();
         }
+        Map<String, com.helium.core.wallet.domain.BlockchainNetwork> mintToNetwork = new java.util.HashMap<>();
+        if (splTokenNetworks != null) {
+            for (var tokenNetwork : splTokenNetworks) {
+                if (tokenNetwork.isToken() && tokenNetwork.depositEnabled()) {
+                    mintToNetwork.put(tokenNetwork.tokenContractAddress().trim(), tokenNetwork);
+                }
+            }
+        }
         return circuitBreaker.executeWithFailover("SOL", nodeUrl -> {
             List<DetectedDeposit> deposits = new ArrayList<>();
-            for (String address : watchedAddresses.values()) {
-                JsonNode signatures = rpc(nodeUrl, "getSignaturesForAddress", List.<Object>of(address, Map.of("limit", 1_000)));
-                if (!signatures.isArray()) {
+            JsonNode validSlots = rpc(nodeUrl, "getBlocks", List.<Object>of(startSlot, endSlot, Map.of("commitment", "finalized")));
+            if (!validSlots.isArray() || validSlots.isEmpty()) {
+                return deposits;
+            }
+            for (JsonNode slotNode : validSlots) {
+                long slot = slotNode.asLong();
+                JsonNode block = rpc(nodeUrl, "getBlock", List.<Object>of(slot, Map.of(
+                    "encoding", "jsonParsed",
+                    "transactionDetails", "full",
+                    "rewards", false,
+                    "commitment", "finalized",
+                    "maxSupportedTransactionVersion", 0
+                )));
+                if (block.isMissingNode() || block.isNull()) {
                     continue;
                 }
-                for (JsonNode signatureInfo : signatures) {
-                    long slot = signatureInfo.path("slot").asLong(-1L);
-                    if (slot > endSlot) {
+                for (JsonNode txEntry : block.path("transactions")) {
+                    JsonNode meta = txEntry.path("meta");
+                    if (!meta.path("err").isNull()) {
                         continue;
                     }
-                    if (slot < startSlot) {
-                        break;
-                    }
-                    if (!signatureInfo.path("err").isNull()) {
+                    String signature = txEntry.path("transaction").path("signatures").path(0).asText("");
+                    if (signature.isBlank()) {
                         continue;
                     }
-                    addNativeSolDeposit(nodeUrl, deposits, address, signatureInfo.path("signature").asText());
+                    extractNativeSolDepositsFromTx(txEntry, signature, watchedAddresses, deposits);
+                    if (!mintToNetwork.isEmpty()) {
+                        extractSplDepositsFromTx(meta, signature, watchedAddresses, mintToNetwork, deposits);
+                    }
                 }
             }
             return deposits;
         });
+    }
+
+    public String getGenesisHash() {
+        return circuitBreaker.executeWithHedging("SOL", nodeUrl -> rpc(nodeUrl, "getGenesisHash", List.of()).asText(), 1_000);
+    }
+
+    public void verifyChainIdentity(String expectedGenesisHash) {
+        if (expectedGenesisHash == null || expectedGenesisHash.isBlank()) {
+            return;
+        }
+        String actual = getGenesisHash();
+        if (!expectedGenesisHash.trim().equals(actual)) {
+            throw new IllegalStateException("Solana genesisHash mismatch: expected=" + expectedGenesisHash + " actual=" + actual);
+        }
     }
 
     public CanonicalBlockReference getCanonicalBlock(long slot) {
@@ -169,18 +230,59 @@ public class SolanaRpcClient {
     }
 
     public BigDecimal estimatePriorityFeeLamports() {
+        return estimatePriorityFeeLamports(List.of(), 50);
+    }
+
+    public BigDecimal estimatePriorityFeeLamports(List<String> lockAccounts, int percentile) {
         return circuitBreaker.executeWithHedging("SOL", nodeUrl -> {
-            JsonNode fees = rpc(nodeUrl, "getRecentPrioritizationFees", List.of());
+            List<Object> params = lockAccounts == null || lockAccounts.isEmpty() ? List.of() : List.of(lockAccounts);
+            JsonNode fees = rpc(nodeUrl, "getRecentPrioritizationFees", params);
             if (!fees.isArray() || fees.isEmpty()) {
                 return BigDecimal.ZERO;
             }
-            BigInteger total = BigInteger.ZERO;
-            int count = 0;
+            List<Long> values = new ArrayList<>();
             for (JsonNode fee : fees) {
-                total = total.add(BigInteger.valueOf(fee.path("prioritizationFee").asLong()));
-                count++;
+                values.add(fee.path("prioritizationFee").asLong(0L));
             }
-            return new BigDecimal(total).divide(BigDecimal.valueOf(count), 0, RoundingMode.HALF_UP);
+            values.sort(Long::compareTo);
+            int clamped = Math.max(0, Math.min(100, percentile));
+            int idx = (int) Math.min(values.size() - 1, Math.round((clamped / 100.0) * (values.size() - 1)));
+            return BigDecimal.valueOf(values.get(idx));
+        }, 1_000);
+    }
+
+    public long getMinimumBalanceForRentExemption(int accountDataSize) {
+        return circuitBreaker.executeWithHedging("SOL", nodeUrl ->
+            rpc(nodeUrl, "getMinimumBalanceForRentExemption", List.<Object>of(accountDataSize)).asLong(890_880L), 1_000);
+    }
+
+    public BigInteger getSplTokenBalanceRaw(String ownerAddress, String mintAddress) {
+        return circuitBreaker.executeWithHedging("SOL", nodeUrl -> {
+            JsonNode value = rpc(nodeUrl, "getTokenAccountsByOwner", List.<Object>of(
+                ownerAddress,
+                Map.of("mint", mintAddress),
+                Map.of("encoding", "jsonParsed")
+            )).path("value");
+            if (!value.isArray()) {
+                return BigInteger.ZERO;
+            }
+            BigInteger sum = BigInteger.ZERO;
+            for (JsonNode account : value) {
+                String amountStr = account.path("account").path("data").path("parsed")
+                    .path("info").path("tokenAmount").path("amount").asText("0");
+                sum = sum.add(new BigInteger(amountStr));
+            }
+            return sum;
+        }, 1_000);
+    }
+
+    public String getDurableNonceValue(String nonceAccountAddress) {
+        return circuitBreaker.executeWithHedging("SOL", nodeUrl -> {
+            JsonNode info = rpc(nodeUrl, "getAccountInfo", List.<Object>of(
+                nonceAccountAddress,
+                Map.of("encoding", "jsonParsed", "commitment", "finalized")
+            )).path("value").path("data").path("parsed").path("info").path("blockhash");
+            return info.isTextual() ? info.asText() : null;
         }, 1_000);
     }
 
@@ -210,30 +312,87 @@ public class SolanaRpcClient {
         }, 1_000);
     }
 
-    private void addNativeSolDeposit(String nodeUrl, List<DetectedDeposit> deposits, String address, String signature) throws Exception {
-        JsonNode transaction = rpc(nodeUrl, "getTransaction", List.<Object>of(signature, Map.of(
-            "encoding", "jsonParsed",
-            "maxSupportedTransactionVersion", 0
-        )));
-        if (transaction.isMissingNode() || transaction.isNull()) {
-            return;
-        }
-        JsonNode keys = transaction.path("transaction").path("message").path("accountKeys");
-        JsonNode preBalances = transaction.path("meta").path("preBalances");
-        JsonNode postBalances = transaction.path("meta").path("postBalances");
+    private static void extractNativeSolDepositsFromTx(
+        JsonNode txEntry,
+        String signature,
+        Map<String, String> watchedAddresses,
+        List<DetectedDeposit> deposits
+    ) {
+        JsonNode keys = txEntry.path("transaction").path("message").path("accountKeys");
+        JsonNode preBalances = txEntry.path("meta").path("preBalances");
+        JsonNode postBalances = txEntry.path("meta").path("postBalances");
         for (int i = 0; i < keys.size() && i < preBalances.size() && i < postBalances.size(); i++) {
-            String pubkey = keys.path(i).path("pubkey").asText();
-            if (!address.equals(pubkey)) {
+            String pubkey = keys.path(i).isTextual()
+                ? keys.path(i).asText()
+                : keys.path(i).path("pubkey").asText();
+            String watched = watchedAddresses.get(pubkey);
+            if (watched == null) {
                 continue;
             }
             long delta = postBalances.path(i).asLong() - preBalances.path(i).asLong();
             if (delta <= 0) {
-                return;
+                continue;
             }
             BigDecimal amount = BigDecimal.valueOf(delta).movePointLeft(9).stripTrailingZeros();
-            deposits.add(new DetectedDeposit("SOL", signature, i, amount, "SOL", address));
-            return;
+            deposits.add(new DetectedDeposit("SOL", signature, i, amount, "SOL", watched));
         }
+    }
+
+    private static void extractSplDepositsFromTx(
+        JsonNode meta,
+        String signature,
+        Map<String, String> watchedAddresses,
+        Map<String, com.helium.core.wallet.domain.BlockchainNetwork> mintToNetwork,
+        List<DetectedDeposit> deposits
+    ) {
+        Map<String, BigDecimal> preAmounts = new java.util.HashMap<>();
+        for (JsonNode pre : meta.path("preTokenBalances")) {
+            String mint = pre.path("mint").asText("");
+            String owner = pre.path("owner").asText("");
+            if (!mintToNetwork.containsKey(mint) || !watchedAddresses.containsKey(owner)) {
+                continue;
+            }
+            String key = pre.path("accountIndex").asInt(-1) + "|" + mint + "|" + owner;
+            preAmounts.put(key, parseTokenUiAmount(pre));
+        }
+        for (JsonNode post : meta.path("postTokenBalances")) {
+            String mint = post.path("mint").asText("");
+            String owner = post.path("owner").asText("");
+            var network = mintToNetwork.get(mint);
+            String watched = watchedAddresses.get(owner);
+            if (network == null || watched == null) {
+                continue;
+            }
+            int accountIndex = post.path("accountIndex").asInt(0);
+            String key = accountIndex + "|" + mint + "|" + owner;
+            BigDecimal preAmount = preAmounts.getOrDefault(key, BigDecimal.ZERO);
+            BigDecimal postAmount = parseTokenUiAmount(post);
+            BigDecimal delta = postAmount.subtract(preAmount).stripTrailingZeros();
+            if (delta.signum() > 0) {
+                deposits.add(new DetectedDeposit(
+                    network.networkCode(),
+                    signature,
+                    10_000 + accountIndex,
+                    delta,
+                    network.assetCode(),
+                    watched
+                ));
+            }
+        }
+    }
+
+    private static BigDecimal parseTokenUiAmount(JsonNode tokenBalance) {
+        JsonNode ui = tokenBalance.path("uiTokenAmount");
+        if (ui.path("amount").isTextual() && ui.path("decimals").isNumber()) {
+            try {
+                BigInteger raw = new BigInteger(ui.path("amount").asText());
+                return new BigDecimal(raw).movePointLeft(ui.path("decimals").asInt());
+            } catch (NumberFormatException ignored) {
+                // Fallback below
+            }
+        }
+        String uiStr = ui.path("uiAmountString").asText("");
+        return uiStr.isBlank() ? BigDecimal.ZERO : new BigDecimal(uiStr);
     }
 
     private String solanaRecentBlockhash(String nodeUrl, String signature) throws Exception {

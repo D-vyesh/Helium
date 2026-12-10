@@ -16,7 +16,7 @@ import { toast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
 import { heliumApi } from "@/lib/api/client";
 import { errorMessage } from "@/lib/api/errors";
-import type { DepositAddress, WithdrawalRecord, WithdrawalView } from "@/lib/api/types";
+import type { DepositAddress, WalletAssetNetwork, WithdrawalRecord, WithdrawalView } from "@/lib/api/types";
 import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils/cn";
 import { formatAmount, formatUsd, humanize, shortDate, truncateMiddle } from "@/lib/utils/format";
@@ -29,18 +29,93 @@ import { useWalletValuation } from "../valuation";
 
 /** The networks the wallet service supports. Each carries its own native asset. */
 export const NETWORKS = [
-  { asset: "BTC", network: "BTC", name: "Bitcoin", confirmations: 2, decimals: 8, address: /^((bc1|tb1|bcrt1)[a-z0-9]{8,87}|[123mn][a-km-zA-HJ-NP-Z1-9]{25,34})$/i },
-  { asset: "ETH", network: "ETH", name: "Ethereum", confirmations: 12, decimals: 8, address: /^0x[0-9a-fA-F]{40}$/ },
-  { asset: "SOL", network: "SOL", name: "Solana", confirmations: 32, decimals: 8, address: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/ }
+  { asset: "BTC", network: "BTC", name: "Bitcoin", confirmations: 6, decimals: 8, minWithdrawal: 0.0001, fee: 0.00001, address: /^((bc1|tb1|bcrt1)[a-z0-9]{8,87}|[123mn][a-km-zA-HJ-NP-Z1-9]{25,34})$/i },
+  { asset: "ETH", network: "ETH", name: "Ethereum", confirmations: 12, decimals: 18, minWithdrawal: 0.001, fee: 0.0005, address: /^0x[0-9a-fA-F]{40}$/ },
+  { asset: "SOL", network: "SOL", name: "Solana", confirmations: 32, decimals: 9, minWithdrawal: 0.01, fee: 0.000005, address: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/ }
 ] as const;
 
-type NetworkAsset = (typeof NETWORKS)[number]["asset"];
+type UiNetworkOption = {
+  asset: string;
+  network: string;
+  name: string;
+  networkFamily: string;
+  confirmations: number;
+  decimals: number;
+  minWithdrawal: number;
+  fee: number;
+  depositEnabled: boolean;
+  withdrawalEnabled: boolean;
+  explorerTxUrlTemplate: string | null;
+  addressPattern: RegExp;
+};
+
+function addressRegexForFamily(family: string): RegExp {
+  const upper = family.toUpperCase();
+  if (upper === "BTC") return /^((bc1|tb1|bcrt1)[a-z0-9]{8,87}|[123mn][a-km-zA-HJ-NP-Z1-9]{25,34})$/i;
+  if (upper === "ETH") return /^0x[0-9a-fA-F]{40}$/;
+  if (upper === "SOL") return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  return /^.{8,160}$/;
+}
+
+function toUiOptions(apiAssets: WalletAssetNetwork[] | undefined): UiNetworkOption[] {
+  if (!apiAssets || apiAssets.length === 0) {
+    return NETWORKS.map((n) => ({
+      asset: n.asset,
+      network: n.network,
+      name: n.name,
+      networkFamily: n.asset,
+      confirmations: n.confirmations,
+      decimals: n.decimals,
+      minWithdrawal: n.minWithdrawal,
+      fee: n.fee,
+      depositEnabled: true,
+      withdrawalEnabled: true,
+      explorerTxUrlTemplate: null,
+      addressPattern: n.address
+    }));
+  }
+  return apiAssets.map((item) => ({
+    asset: item.asset,
+    network: item.network,
+    name: item.displayName,
+    networkFamily: item.networkFamily,
+    confirmations: item.requiredConfirmations,
+    decimals: item.scale,
+    minWithdrawal: Number(item.minimumWithdrawal),
+    fee: Number(item.withdrawalFee),
+    depositEnabled: item.depositEnabled,
+    withdrawalEnabled: item.withdrawalEnabled,
+    explorerTxUrlTemplate: item.explorerTxUrlTemplate,
+    addressPattern: addressRegexForFamily(item.networkFamily)
+  }));
+}
+
+function useWalletNetworkOptions() {
+  const query = useQuery({
+    queryKey: queryKeys.walletAssets,
+    queryFn: heliumApi.walletAssets,
+    staleTime: 60_000,
+    retry: 1
+  });
+  return {
+    options: toUiOptions(query.data),
+    isLoading: query.isLoading
+  };
+}
 
 const PENDING_WITHDRAWAL_STATUSES = new Set([
   "REQUESTED",
+  "VALIDATING",
   "APPROVED",
+  "WAITING_SIGN",
+  "BUILDING_TRANSACTION",
+  "TRANSACTION_BUILT",
+  "BUILD_FAILED",
   "WAITING_SIGNER",
+  "SIGNING",
+  "AWAITING_OFFLINE_SIGNATURE",
   "SIGNED",
+  "SIGN_FAILED",
   "WAITING_BROADCAST",
   "BROADCASTING",
   "BROADCAST_FAILED",
@@ -48,14 +123,20 @@ const PENDING_WITHDRAWAL_STATUSES = new Set([
   "CONFIRMING",
   "CONFIRMATION_FAILED",
   "REORG_DETECTED",
+  "REVERTED_ON_CHAIN",
+  "CHAIN_REVIEW_REQUIRED",
   "PENDING_CONFIRMATIONS"
 ]);
 
-function explorerUrl(network: string, kind: "address" | "tx", value: string) {
+function explorerUrl(network: string, kind: "address" | "tx", value: string, template?: string | null) {
   const id = encodeURIComponent(value);
-  if (network === "BTC") return `https://blockstream.info/${kind}/${id}`;
-  if (network === "ETH") return `https://etherscan.io/${kind}/${id}`;
-  if (network === "SOL") return `https://solscan.io/${kind === "address" ? "account" : "tx"}/${id}`;
+  if (kind === "tx" && template && template.includes("{txHash}")) {
+    return template.replace("{txHash}", id);
+  }
+  const upper = network.toUpperCase();
+  if (upper.startsWith("BTC")) return `https://mempool.space/${kind === "address" ? "address" : "tx"}/${id}`;
+  if (upper === "ETH" || upper.includes("ERC20")) return `https://etherscan.io/${kind}/${id}`;
+  if (upper === "SOL" || upper.includes("SPL")) return `https://solscan.io/${kind === "address" ? "account" : "tx"}/${id}`;
   return null;
 }
 
@@ -180,9 +261,9 @@ export function TransferHistory() {
   );
 }
 
-function TxLink({ network, hash }: Readonly<{ network: string; hash: string | null }>) {
+function TxLink({ network, hash, template }: Readonly<{ network: string; hash: string | null; template?: string | null }>) {
   if (!hash) return <span className="text-mist">—</span>;
-  const url = explorerUrl(network, "tx", hash);
+  const url = explorerUrl(network, "tx", hash, template);
   const label = <span className="font-mono text-xs">{truncateMiddle(hash, 8, 6)}</span>;
   if (!url) return label;
   return (
@@ -195,6 +276,7 @@ function TxLink({ network, hash }: Readonly<{ network: string; hash: string | nu
 }
 
 export function DepositHistory({ asset }: Readonly<{ asset?: string }>) {
+  const { options } = useWalletNetworkOptions();
   const query = useQuery({ queryKey: queryKeys.deposits, queryFn: heliumApi.deposits });
   if (query.isLoading) return <LoadingState className="border-0 bg-transparent p-0 shadow-none" label="Loading deposits" rows={2} />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Deposits didn't load" />;
@@ -210,17 +292,19 @@ export function DepositHistory({ asset }: Readonly<{ asset?: string }>) {
       minWidth={680}
       rowKey={(index) => rows[index].id}
       rows={rows.map((deposit) => {
-        const required = NETWORKS.find((item) => item.network === deposit.network)?.confirmations;
+        const net = options.find((item) => item.network === deposit.network);
+        const required = net?.confirmations;
+        const credited = deposit.status === "POSTED_TO_LEDGER" || deposit.status === "POSTED";
         return [
           <span className="text-mist" key="date">
             {shortDate(deposit.createdAt)}
           </span>,
-          deposit.asset,
+          `${deposit.asset} (${deposit.network})`,
           formatAmount(deposit.amount),
-          <TxLink hash={deposit.txHash} key="tx" network={deposit.network} />,
+          <TxLink hash={deposit.txHash} key="tx" network={deposit.network} template={net?.explorerTxUrlTemplate} />,
           required && deposit.confirmations < required ? `${deposit.confirmations} of ${required}` : String(deposit.confirmations),
           <Badge key="status" tone={statusTone(deposit.status)}>
-            {deposit.status === "POSTED" ? "Credited" : humanize(deposit.status)}
+            {credited ? "Credited" : humanize(deposit.status)}
           </Badge>
         ];
       })}
@@ -229,11 +313,12 @@ export function DepositHistory({ asset }: Readonly<{ asset?: string }>) {
 }
 
 export function WithdrawalHistory({ pendingOnly = false }: Readonly<{ pendingOnly?: boolean }>) {
+  const { options } = useWalletNetworkOptions();
   const query = useQuery({ queryKey: queryKeys.withdrawals, queryFn: heliumApi.withdrawals });
   if (query.isLoading) return <LoadingState className="border-0 bg-transparent p-0 shadow-none" label="Loading withdrawals" rows={2} />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Withdrawals didn't load" />;
   const rows = (query.data ?? [])
-    .filter((withdrawal) => !pendingOnly || PENDING_WITHDRAWAL_STATUSES.has(String(withdrawal.status)))
+    .filter((withdrawal) => !pendingOnly || PENDING_WITHDRAWAL_STATUSES.has(String(withdrawal.queueStatus ?? withdrawal.status)))
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
   if (!rows.length) {
     return <EmptyState detail={pendingOnly ? "Withdrawals you request show their progress here." : "Withdrawals you request are listed here."} framed={false} title={pendingOnly ? "Nothing on its way" : "No withdrawals yet"} />;
@@ -246,23 +331,29 @@ export function WithdrawalHistory({ pendingOnly = false }: Readonly<{ pendingOnl
       framed={false}
       minWidth={760}
       rowKey={(index) => rows[index].id}
-      rows={rows.map((withdrawal) => [
-        <span className="text-mist" key="date">
-          {shortDate(withdrawal.createdAt)}
-        </span>,
-        withdrawal.asset,
-        formatAmount(withdrawal.amount),
-        withdrawal.fee === null ? <span className="text-mist">—</span> : formatAmount(withdrawal.fee),
-        <Tooltip key="to" label={<span className="font-mono">{withdrawal.destination}</span>}>
-          <span className="font-mono text-xs" tabIndex={0}>
-            {truncateMiddle(withdrawal.destination, 8, 6)}
-          </span>
-        </Tooltip>,
-        <TxLink hash={withdrawal.txHash} key="tx" network={withdrawal.network} />,
-        <Badge key="status" tone={statusTone(withdrawal.status)}>
-          {humanize(withdrawal.status)}
-        </Badge>
-      ])}
+      rows={rows.map((withdrawal) => {
+        const net = options.find((item) => item.network === withdrawal.network);
+        const displayStatus = withdrawal.queueStatus && withdrawal.status === "APPROVED" ? withdrawal.queueStatus : withdrawal.status;
+        return [
+          <span className="text-mist" key="date">
+            {shortDate(withdrawal.createdAt)}
+          </span>,
+          `${withdrawal.asset} (${withdrawal.network})`,
+          formatAmount(withdrawal.amount),
+          withdrawal.fee === null ? <span className="text-mist">—</span> : formatAmount(withdrawal.fee),
+          <Tooltip key="to" label={<span className="font-mono">{withdrawal.destination}</span>}>
+            <span className="font-mono text-xs" tabIndex={0}>
+              {truncateMiddle(withdrawal.destination, 8, 6)}
+            </span>
+          </Tooltip>,
+          <TxLink hash={withdrawal.txHash} key="tx" network={withdrawal.network} template={net?.explorerTxUrlTemplate} />,
+          <Tooltip key="status" label={withdrawal.queueError ?? humanize(displayStatus)}>
+            <Badge tone={statusTone(displayStatus)}>
+              {humanize(displayStatus)}
+            </Badge>
+          </Tooltip>
+        ];
+      })}
     />
   );
 }
@@ -280,17 +371,21 @@ function PendingWithdrawals({ rows }: Readonly<{ rows: WithdrawalRecord[] }>) {
   return (
     <ul className="divide-y divide-border/50">
       {rows.map((withdrawal) => {
-        const stage = withdrawalStage(String(withdrawal.status));
+        const displayStatus = String(withdrawal.queueStatus && withdrawal.status === "APPROVED" ? withdrawal.queueStatus : withdrawal.status);
+        const stage = withdrawalStage(displayStatus);
         return (
           <li className="space-y-3 px-4 py-4" key={withdrawal.id}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="num text-sm font-medium text-pearl">
-                  {formatAmount(withdrawal.amount)} {withdrawal.asset}
+                  {formatAmount(withdrawal.amount)} {withdrawal.asset} ({withdrawal.network})
                 </p>
                 <p className="mt-0.5 truncate font-mono text-xs text-mist">to {truncateMiddle(withdrawal.destination, 10, 8)}</p>
+                {withdrawal.queueError ? (
+                  <p className="mt-1 text-xs text-sell">{withdrawal.queueError}</p>
+                ) : null}
               </div>
-              <Badge tone={statusTone(withdrawal.status)}>{humanize(withdrawal.status)}</Badge>
+              <Badge tone={statusTone(displayStatus)}>{humanize(displayStatus)}</Badge>
             </div>
             <ol aria-label="Progress" className="grid grid-cols-3 gap-2">
               {STAGES.map((label, index) => (
@@ -313,9 +408,15 @@ function PendingWithdrawals({ rows }: Readonly<{ rows: WithdrawalRecord[] }>) {
 /* ---- Deposit ------------------------------------------------------------- */
 
 export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string }>) {
-  const start = NETWORKS.find((item) => item.asset === initialAsset?.toUpperCase())?.asset ?? "BTC";
-  const [asset, setAsset] = useState<NetworkAsset>(start);
-  const network = NETWORKS.find((item) => item.asset === asset) ?? NETWORKS[0];
+  const { options } = useWalletNetworkOptions();
+  const depositOptions = options.filter((o) => o.depositEnabled);
+  const assets = Array.from(new Set((depositOptions.length ? depositOptions : options).map((o) => o.asset)));
+  const startAsset = assets.includes(initialAsset?.toUpperCase() ?? "") ? initialAsset!.toUpperCase() : assets[0] ?? "BTC";
+  const [asset, setAsset] = useState<string>(startAsset);
+  const matchingNetworks = (depositOptions.length ? depositOptions : options).filter((o) => o.asset === asset);
+  const [selectedNetwork, setSelectedNetwork] = useState<string>(matchingNetworks[0]?.network ?? startAsset);
+  const network = matchingNetworks.find((n) => n.network === selectedNetwork) ?? matchingNetworks[0] ?? options[0];
+
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey: queryKeys.depositAddresses, queryFn: heliumApi.depositAddresses });
   const create = useMutation({
@@ -332,22 +433,35 @@ export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string 
       <Card>
         <CardHeader>
           <CardTitle>Deposit address</CardTitle>
-          <CardDescription>Choose what you are sending. Each asset has its own address.</CardDescription>
+          <CardDescription>Choose the asset and network you are sending.</CardDescription>
         </CardHeader>
         <div className="space-y-5 p-4">
           <SegmentedControl
             className="w-full"
             label="Asset to deposit"
-            onChange={(value) => setAsset(value)}
-            options={NETWORKS.map((item) => ({ value: item.asset, label: item.asset }))}
+            onChange={(value) => {
+              setAsset(value);
+              const nextNets = (depositOptions.length ? depositOptions : options).filter((o) => o.asset === value);
+              if (nextNets[0]) setSelectedNetwork(nextNets[0].network);
+            }}
+            options={assets.map((code) => ({ value: code, label: code }))}
             value={asset}
           />
+          {matchingNetworks.length > 1 ? (
+            <SegmentedControl
+              className="w-full"
+              label="Network"
+              onChange={(value) => setSelectedNetwork(value)}
+              options={matchingNetworks.map((item) => ({ value: item.network, label: item.name }))}
+              value={network.network}
+            />
+          ) : null}
           {query.isLoading ? (
             <Skeleton className="h-56 w-full rounded-lg" />
           ) : query.isError ? (
             <ErrorState error={query.error} onRetry={() => void query.refetch()} title="Your addresses didn't load" />
           ) : address ? (
-            <AddressCard address={address} name={network.name} />
+            <AddressCard address={address} name={network.name} template={network.explorerTxUrlTemplate} />
           ) : (
             <EmptyState
               action={
@@ -393,9 +507,9 @@ export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string 
   );
 }
 
-function AddressCard({ address, name }: Readonly<{ address: DepositAddress; name: string }>) {
+function AddressCard({ address, name, template }: Readonly<{ address: DepositAddress; name: string; template?: string | null }>) {
   const { copied, copy } = useCopy();
-  const explorer = explorerUrl(address.network, "address", address.address);
+  const explorer = explorerUrl(address.network, "address", address.address, template);
   return (
     <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
       <div className="mx-auto w-fit shrink-0 rounded-lg bg-white p-2.5 sm:mx-0">
@@ -442,34 +556,44 @@ type WithdrawErrors = Partial<Record<"amount" | "destination", string>>;
 
 export function WithdrawalForm({ initialAsset }: Readonly<{ initialAsset?: string }>) {
   const queryClient = useQueryClient();
-  const start = NETWORKS.find((item) => item.asset === initialAsset?.toUpperCase())?.asset ?? "BTC";
-  const [asset, setAsset] = useState<NetworkAsset>(start);
+  const { options } = useWalletNetworkOptions();
+  const withdrawOptions = options.filter((o) => o.withdrawalEnabled);
+  const assets = Array.from(new Set((withdrawOptions.length ? withdrawOptions : options).map((o) => o.asset)));
+  const startAsset = assets.includes(initialAsset?.toUpperCase() ?? "") ? initialAsset!.toUpperCase() : assets[0] ?? "BTC";
+  const [asset, setAsset] = useState<string>(startAsset);
+  const matchingNetworks = (withdrawOptions.length ? withdrawOptions : options).filter((o) => o.asset === asset);
+  const [selectedNetwork, setSelectedNetwork] = useState<string>(matchingNetworks[0]?.network ?? startAsset);
+  const network = matchingNetworks.find((n) => n.network === selectedNetwork) ?? matchingNetworks[0] ?? options[0];
+
   const [amount, setAmount] = useState("");
   const [destination, setDestination] = useState("");
+  const [memo, setMemo] = useState("");
   const [touched, setTouched] = useState(false);
   const [requested, setRequested] = useState<WithdrawalView | null>(null);
-  const network = NETWORKS.find((item) => item.asset === asset) ?? NETWORKS[0];
   const balances = useQuery({ queryKey: queryKeys.balances, queryFn: heliumApi.balances });
+  const whitelist = useQuery({ queryKey: queryKeys.walletWhitelist, queryFn: heliumApi.whitelist });
   const available = balances.data?.find((balance) => balance.asset === asset)?.available ?? 0;
+  const maxWithdrawable = Math.max(0, available - network.fee);
 
   const errors: WithdrawErrors = {};
   const parsed = Number(amount);
   if (!amount.trim()) errors.amount = "Enter an amount.";
   else if (!/^\d+(\.\d+)?$/.test(amount.trim()) || parsed <= 0) errors.amount = "Enter a positive number.";
   else if ((amount.split(".")[1]?.length ?? 0) > network.decimals) errors.amount = `Use up to ${network.decimals} decimal places.`;
-  else if (balances.data && parsed > available) errors.amount = `You have ${formatAmount(available)} ${asset} available.`;
+  else if (parsed < network.minWithdrawal) errors.amount = `Minimum withdrawal is ${formatAmount(network.minWithdrawal)} ${asset}.`;
+  else if (balances.data && parsed + network.fee > available + 1e-12) errors.amount = `Available after ${formatAmount(network.fee)} ${asset} fee is ${formatAmount(maxWithdrawable)} ${asset}.`;
   if (!destination.trim()) errors.destination = "Paste the address you are sending to.";
-  else if (!network.address.test(destination.trim())) errors.destination = `This doesn't look like a ${network.name} address.`;
+  else if (!network.addressPattern.test(destination.trim())) errors.destination = `This doesn't look like a ${network.name} address.`;
   const valid = !errors.amount && !errors.destination;
 
   const mutation = useMutation({
     mutationFn: () =>
       heliumApi.requestWithdrawal({
-        // The backend uses this to make retries idempotent.
         clientRequestId: crypto.randomUUID(),
         asset,
         network: network.network,
         destination: destination.trim(),
+        memo: memo.trim() ? memo.trim() : undefined,
         amount: amount.trim()
       }),
     onSuccess: (view) => {
@@ -486,6 +610,7 @@ export function WithdrawalForm({ initialAsset }: Readonly<{ initialAsset?: strin
           setRequested(null);
           setAmount("");
           setDestination("");
+          setMemo("");
           setTouched(false);
           mutation.reset();
         }}
@@ -495,68 +620,213 @@ export function WithdrawalForm({ initialAsset }: Readonly<{ initialAsset?: strin
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Send crypto</CardTitle>
-        <CardDescription>Withdrawals go only to {NETWORKS.map((item) => item.name).join(", ")} addresses.</CardDescription>
-      </CardHeader>
-      <form
-        className="space-y-5 p-4"
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          setTouched(true);
-          if (valid) mutation.mutate();
-        }}
-      >
-        <SegmentedControl
-          className="w-full"
-          label="Asset to withdraw"
-          onChange={(value) => {
-            setAsset(value);
-            setDestination("");
-            mutation.reset();
+    <div className="space-y-5">
+      <Card>
+        <CardHeader>
+          <CardTitle>Send crypto</CardTitle>
+          <CardDescription>Choose an asset and destination network carefully before submitting.</CardDescription>
+        </CardHeader>
+        <form
+          className="space-y-5 p-4"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            setTouched(true);
+            if (valid) mutation.mutate();
           }}
-          options={NETWORKS.map((item) => ({ value: item.asset, label: item.asset }))}
-          value={asset}
-        />
-        <Field error={touched ? errors.destination : undefined} hint={`${network.name} network`} htmlFor="withdraw-destination" label="Destination address">
-          <Input
-            aria-invalid={touched && Boolean(errors.destination)}
-            autoComplete="off"
-            className="font-mono text-[0.8125rem]"
-            id="withdraw-destination"
-            onChange={(event) => setDestination(event.target.value)}
-            placeholder={`${network.name} address`}
-            spellCheck={false}
-            value={destination}
-          />
-        </Field>
-        <Field
-          error={touched ? errors.amount : undefined}
-          hint={
-            <span className="flex justify-between gap-3">
-              <span>
-                Available <span className="num text-pearl/90">{balances.isLoading ? "…" : `${formatAmount(available)} ${asset}`}</span>
-              </span>
-              <button className="font-medium text-ion hover:underline disabled:opacity-50" disabled={!available} onClick={() => setAmount(String(available))} type="button">
-                Use max
-              </button>
-            </span>
-          }
-          htmlFor="withdraw-amount"
-          label="Amount"
         >
-          <AmountInput id="withdraw-amount" invalid={touched && Boolean(errors.amount)} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" unit={asset} value={amount} />
-        </Field>
-        <Notice tone="info">
-          After you continue we email you a confirmation link. Open it and enter your authenticator code to release the withdrawal. The network fee is set when it is sent.
-        </Notice>
-        {mutation.isError ? <Notice tone="danger">{errorMessage(mutation.error)}</Notice> : null}
-        <Button className="w-full" disabled={mutation.isPending || (touched && !valid)} size="lg" type="submit">
-          {mutation.isPending ? "Requesting…" : `Withdraw ${asset}`}
-        </Button>
-      </form>
+          <SegmentedControl
+            className="w-full"
+            label="Asset to withdraw"
+            onChange={(value) => {
+              setAsset(value);
+              const nextNets = (withdrawOptions.length ? withdrawOptions : options).filter((o) => o.asset === value);
+              if (nextNets[0]) setSelectedNetwork(nextNets[0].network);
+              setDestination("");
+              mutation.reset();
+            }}
+            options={assets.map((code) => ({ value: code, label: code }))}
+            value={asset}
+          />
+          {matchingNetworks.length > 1 ? (
+            <SegmentedControl
+              className="w-full"
+              label="Withdrawal network"
+              onChange={(value) => {
+                setSelectedNetwork(value);
+                setDestination("");
+              }}
+              options={matchingNetworks.map((item) => ({ value: item.network, label: item.name }))}
+              value={network.network}
+            />
+          ) : null}
+          <Field error={touched ? errors.destination : undefined} hint={`${network.name} network`} htmlFor="withdraw-destination" label="Destination address">
+            <Input
+              aria-invalid={touched && Boolean(errors.destination)}
+              autoComplete="off"
+              className="font-mono text-[0.8125rem]"
+              id="withdraw-destination"
+              onChange={(event) => setDestination(event.target.value)}
+              placeholder={`${network.name} address`}
+              spellCheck={false}
+              value={destination}
+            />
+          </Field>
+          {whitelist.data?.entries.length ? (
+            <div className="flex flex-wrap gap-1.5">
+              {whitelist.data.entries
+                .filter((e) => e.network === network.network && e.active)
+                .map((e) => (
+                  <button
+                    className="rounded border border-border bg-white/[0.03] px-2 py-1 text-xs text-pearl/90 hover:border-ion"
+                    key={e.id}
+                    onClick={() => {
+                      setDestination(e.address);
+                      setMemo(e.memo ?? "");
+                    }}
+                    type="button"
+                  >
+                    {e.label || truncateMiddle(e.address, 6, 4)}
+                  </button>
+                ))}
+            </div>
+          ) : null}
+          <Field htmlFor="withdraw-memo" label="Destination memo / tag (optional)">
+            <Input
+              autoComplete="off"
+              className="font-mono text-[0.8125rem]"
+              id="withdraw-memo"
+              onChange={(event) => setMemo(event.target.value)}
+              placeholder="Optional memo or note"
+              value={memo}
+            />
+          </Field>
+          <Field
+            error={touched ? errors.amount : undefined}
+            hint={
+              <span className="flex justify-between gap-3">
+                <span>
+                  Max sendable <span className="num text-pearl/90">{balances.isLoading ? "…" : `${formatAmount(maxWithdrawable)} ${asset}`}</span> · Min {formatAmount(network.minWithdrawal)} · Fee {formatAmount(network.fee)} {asset}
+                </span>
+                <button
+                  className="font-medium text-ion hover:underline disabled:opacity-50"
+                  disabled={maxWithdrawable <= 0}
+                  onClick={() => setAmount(maxWithdrawable.toFixed(Math.min(8, network.decimals)).replace(/\.?0+$/, ""))}
+                  type="button"
+                >
+                  Use max
+                </button>
+              </span>
+            }
+            htmlFor="withdraw-amount"
+            label="Amount"
+          >
+            <AmountInput id="withdraw-amount" invalid={touched && Boolean(errors.amount)} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" unit={asset} value={amount} />
+          </Field>
+          <Notice tone="info">
+            After you continue we email you a 15-minute confirmation link. Open it and enter your authenticator code to release the withdrawal. Quoted network fee: {formatAmount(network.fee)} {asset}.
+          </Notice>
+          {mutation.isError ? <Notice tone="danger">{errorMessage(mutation.error)}</Notice> : null}
+          <Button className="w-full" disabled={mutation.isPending || (touched && !valid)} size="lg" type="submit">
+            {mutation.isPending ? "Requesting…" : `Withdraw ${asset}`}
+          </Button>
+        </form>
+      </Card>
+      <WhitelistSummaryCard asset={asset} network={network.network} />
+    </div>
+  );
+}
+
+function WhitelistSummaryCard({ asset, network }: Readonly<{ asset: string; network: string }>) {
+  const queryClient = useQueryClient();
+  const query = useQuery({ queryKey: queryKeys.walletWhitelist, queryFn: heliumApi.whitelist });
+  const [address, setAddress] = useState("");
+  const [label, setLabel] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const add = useMutation({
+    mutationFn: () =>
+      heliumApi.addWhitelistEntry({
+        asset,
+        network,
+        address: address.trim(),
+        label: label.trim() || undefined,
+        totpCode: totpCode.trim() || undefined
+      }),
+    onSuccess: () => {
+      toast("Address added to withdrawal allowlist", "success");
+      setAddress("");
+      setLabel("");
+      setTotpCode("");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.walletWhitelist });
+    },
+    onError: (err) => toast(errorMessage(err), "danger")
+  });
+  const toggle = useMutation({
+    mutationFn: (enforced: boolean) =>
+      heliumApi.setWhitelistEnforcement({ enforced, totpCode: totpCode.trim() || undefined }),
+    onSuccess: () => {
+      toast("Allowlist enforcement updated", "success");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.walletWhitelist });
+    },
+    onError: (err) => toast(errorMessage(err), "danger")
+  });
+  const remove = useMutation({
+    mutationFn: heliumApi.removeWhitelistEntry,
+    onSuccess: () => {
+      toast("Allowlist address removed", "success");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.walletWhitelist });
+    },
+    onError: (err) => toast(errorMessage(err), "danger")
+  });
+  const data = query.data;
+  if (!data) return null;
+  return (
+    <Card>
+      <CardHeader
+        actions={
+          <Button
+            disabled={toggle.isPending}
+            onClick={() => toggle.mutate(!data.enforced)}
+            size="sm"
+            variant="secondary"
+          >
+            {data.enforced ? "Enforced" : "Enable allowlist"}
+          </Button>
+        }
+      >
+        <CardTitle>Withdrawal allowlist</CardTitle>
+        <CardDescription>
+          {data.enforced ? "Withdrawals are restricted to verified allowlist entries." : "Optional security lock with 24h cooldown for new addresses."}
+        </CardDescription>
+      </CardHeader>
+      <div className="space-y-3 p-4">
+        <div className="grid gap-2 sm:grid-cols-3">
+          <Input onChange={(e) => setAddress(e.target.value)} placeholder={`${network} address`} value={address} />
+          <Input onChange={(e) => setLabel(e.target.value)} placeholder="Label (e.g. Ledger)" value={label} />
+          <div className="flex gap-2">
+            <Input maxLength={6} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))} placeholder="TOTP if 2FA on" value={totpCode} />
+            <Button disabled={!address.trim() || add.isPending} onClick={() => add.mutate()} size="sm" type="button">
+              Add
+            </Button>
+          </div>
+        </div>
+        {data.entries.length ? (
+          <ul className="divide-y divide-border/50 text-xs">
+            {data.entries.map((entry) => (
+              <li className="flex items-center justify-between gap-2 py-2" key={entry.id}>
+                <span className="min-w-0">
+                  <span className="font-medium text-pearl">{entry.label || entry.network}</span>{" "}
+                  <span className="font-mono text-mist">{truncateMiddle(entry.address, 10, 6)}</span>{" "}
+                  <Badge tone={entry.active ? "success" : "warning"}>{entry.active ? "Active" : "Cooldown"}</Badge>
+                </span>
+                <Button disabled={remove.isPending} onClick={() => remove.mutate(entry.id)} size="sm" variant="ghost">
+                  Remove
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
     </Card>
   );
 }
@@ -579,7 +849,7 @@ function WithdrawalRequested({ view, onDone }: Readonly<{ view: WithdrawalView; 
           <span className="num text-pearl">
             {formatAmount(view.amount)} {view.assetCode}
           </span>
-          . Nothing is sent until you open it and enter your authenticator code. The link expires in 30 minutes.
+          . Nothing is sent until you open it and enter your authenticator code. The link expires in 15 minutes.
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <Button disabled={resend.isPending} onClick={() => resend.mutate()} variant="secondary">

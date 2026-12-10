@@ -94,6 +94,7 @@ public class WithdrawalQueueItem {
             || next == WithdrawalQueueStatus.BROADCAST_FAILED
             || next == WithdrawalQueueStatus.CONFIRMATION_FAILED
             || next == WithdrawalQueueStatus.REORG_DETECTED
+            || next == WithdrawalQueueStatus.REVERTED_ON_CHAIN
             || next == WithdrawalQueueStatus.CHAIN_REVIEW_REQUIRED
             ? BlockchainNetwork.requireText(reason, "failureReason", 500)
             : null;
@@ -206,18 +207,20 @@ public class WithdrawalQueueItem {
             case BUILD_FAILED -> EnumSet.of(WithdrawalQueueStatus.BUILDING_TRANSACTION, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
             case TRANSACTION_BUILT -> EnumSet.of(WithdrawalQueueStatus.WAITING_SIGNER, WithdrawalQueueStatus.FAILED);
             case WAITING_SIGNER -> EnumSet.of(WithdrawalQueueStatus.SIGNING, WithdrawalQueueStatus.CANCELLED, WithdrawalQueueStatus.FAILED);
-            case SIGNING -> EnumSet.of(WithdrawalQueueStatus.SIGNED, WithdrawalQueueStatus.SIGN_FAILED, WithdrawalQueueStatus.WAITING_SIGNER, WithdrawalQueueStatus.FAILED);
-            case SIGN_FAILED -> EnumSet.of(WithdrawalQueueStatus.SIGNING, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
+            case SIGNING -> EnumSet.of(WithdrawalQueueStatus.SIGNED, WithdrawalQueueStatus.AWAITING_OFFLINE_SIGNATURE, WithdrawalQueueStatus.SIGN_FAILED, WithdrawalQueueStatus.WAITING_SIGNER, WithdrawalQueueStatus.FAILED);
+            case AWAITING_OFFLINE_SIGNATURE -> EnumSet.of(WithdrawalQueueStatus.SIGNING, WithdrawalQueueStatus.SIGNED, WithdrawalQueueStatus.SIGN_FAILED, WithdrawalQueueStatus.CANCELLED, WithdrawalQueueStatus.FAILED);
+            case SIGN_FAILED -> EnumSet.of(WithdrawalQueueStatus.SIGNING, WithdrawalQueueStatus.WAITING_SIGN, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
             case SIGNED -> EnumSet.of(WithdrawalQueueStatus.WAITING_BROADCAST, WithdrawalQueueStatus.FAILED);
             case WAITING_BROADCAST -> EnumSet.of(WithdrawalQueueStatus.BROADCASTING, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
-            case BROADCASTING -> EnumSet.of(WithdrawalQueueStatus.BROADCASTED, WithdrawalQueueStatus.BROADCAST_FAILED, WithdrawalQueueStatus.FAILED);
-            case BROADCAST_FAILED -> EnumSet.of(WithdrawalQueueStatus.BROADCASTING, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
+            case BROADCASTING -> EnumSet.of(WithdrawalQueueStatus.BROADCASTED, WithdrawalQueueStatus.BROADCAST_FAILED, WithdrawalQueueStatus.WAITING_SIGN, WithdrawalQueueStatus.FAILED);
+            case BROADCAST_FAILED -> EnumSet.of(WithdrawalQueueStatus.BROADCASTING, WithdrawalQueueStatus.WAITING_SIGN, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
             case BROADCASTED -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.PENDING_CONFIRMATIONS, WithdrawalQueueStatus.FAILED);
-            case PENDING_CONFIRMATIONS -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.CONFIRMED, WithdrawalQueueStatus.FAILED);
-            case CONFIRMING -> EnumSet.of(WithdrawalQueueStatus.CONFIRMED, WithdrawalQueueStatus.CONFIRMATION_FAILED, WithdrawalQueueStatus.REORG_DETECTED, WithdrawalQueueStatus.CHAIN_REVIEW_REQUIRED, WithdrawalQueueStatus.FAILED);
-            case CONFIRMATION_FAILED -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
-            case REORG_DETECTED -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.CHAIN_REVIEW_REQUIRED, WithdrawalQueueStatus.FAILED);
-            case CHAIN_REVIEW_REQUIRED -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.FAILED);
+            case PENDING_CONFIRMATIONS -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.CONFIRMED, WithdrawalQueueStatus.REVERTED_ON_CHAIN, WithdrawalQueueStatus.FAILED);
+            case CONFIRMING -> EnumSet.of(WithdrawalQueueStatus.CONFIRMED, WithdrawalQueueStatus.CONFIRMATION_FAILED, WithdrawalQueueStatus.REORG_DETECTED, WithdrawalQueueStatus.REVERTED_ON_CHAIN, WithdrawalQueueStatus.CHAIN_REVIEW_REQUIRED, WithdrawalQueueStatus.FAILED);
+            case CONFIRMATION_FAILED -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.REVERTED_ON_CHAIN, WithdrawalQueueStatus.FAILED, WithdrawalQueueStatus.CANCELLED);
+            case REORG_DETECTED -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.REVERTED_ON_CHAIN, WithdrawalQueueStatus.CHAIN_REVIEW_REQUIRED, WithdrawalQueueStatus.FAILED);
+            case REVERTED_ON_CHAIN -> EnumSet.of(WithdrawalQueueStatus.WAITING_SIGN, WithdrawalQueueStatus.FAILED);
+            case CHAIN_REVIEW_REQUIRED -> EnumSet.of(WithdrawalQueueStatus.CONFIRMING, WithdrawalQueueStatus.REVERTED_ON_CHAIN, WithdrawalQueueStatus.FAILED);
             case CONFIRMED, FAILED, CANCELLED -> EnumSet.noneOf(WithdrawalQueueStatus.class);
         };
     }

@@ -10,6 +10,20 @@ public record UnsignedTransactionDraft(
     String psbt,
     Long nonce,
     String recentBlockhash,
+    String durableNonceAccount,
     BigDecimal fee,
     String metadata
-) {}
+) {
+    public UnsignedTransactionDraft(
+        String format,
+        String builderVersion,
+        String serializedPayload,
+        String psbt,
+        Long nonce,
+        String recentBlockhash,
+        BigDecimal fee,
+        String metadata
+    ) {
+        this(format, builderVersion, serializedPayload, psbt, nonce, recentBlockhash, null, fee, metadata);
+    }
+}

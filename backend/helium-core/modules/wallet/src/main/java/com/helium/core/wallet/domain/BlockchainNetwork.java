@@ -37,6 +37,27 @@ public class BlockchainNetwork {
     @Column(name = "withdrawal_fee", nullable = false, precision = 38, scale = 18)
     private BigDecimal withdrawalFee;
 
+    @Column(name = "network_family", nullable = false, length = 20)
+    private String networkFamily;
+
+    @Column(name = "expected_chain_id", length = 128)
+    private String expectedChainId;
+
+    @Column(name = "token_contract_address", length = 160)
+    private String tokenContractAddress;
+
+    @Column(name = "token_decimals")
+    private Integer tokenDecimals;
+
+    @Column(name = "sweep_enabled", nullable = false)
+    private boolean sweepEnabled;
+
+    @Column(name = "min_sweep_amount", nullable = false, precision = 38, scale = 18)
+    private BigDecimal minSweepAmount;
+
+    @Column(name = "explorer_tx_url_template", length = 255)
+    private String explorerTxUrlTemplate;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -68,8 +89,24 @@ public class BlockchainNetwork {
         this.withdrawalEnabled = withdrawalEnabled;
         this.minimumWithdrawal = requireNonNegative(minimumWithdrawal, "minimumWithdrawal");
         this.withdrawalFee = requireNonNegative(withdrawalFee, "withdrawalFee");
+        this.networkFamily = inferFamily(this.networkCode, this.assetCode);
+        this.sweepEnabled = false;
+        this.minSweepAmount = BigDecimal.ZERO;
         this.createdAt = Objects.requireNonNull(now, "now");
         this.updatedAt = now;
+    }
+
+    private static String inferFamily(String networkCode, String assetCode) {
+        if (networkCode.startsWith("BTC")) {
+            return "BTC";
+        }
+        if (networkCode.startsWith("ETH") || networkCode.contains("ERC20")) {
+            return "ETH";
+        }
+        if (networkCode.startsWith("SOL") || networkCode.contains("SPL")) {
+            return "SOL";
+        }
+        return assetCode;
     }
 
     public static BlockchainNetwork register(
@@ -122,6 +159,68 @@ public class BlockchainNetwork {
 
     public BigDecimal withdrawalFee() {
         return withdrawalFee;
+    }
+
+    public String displayName() {
+        return displayName;
+    }
+
+    public String networkFamily() {
+        return networkFamily;
+    }
+
+    public String expectedChainId() {
+        return expectedChainId;
+    }
+
+    public String tokenContractAddress() {
+        return tokenContractAddress;
+    }
+
+    public Integer tokenDecimals() {
+        return tokenDecimals;
+    }
+
+    public boolean sweepEnabled() {
+        return sweepEnabled;
+    }
+
+    public BigDecimal minSweepAmount() {
+        return minSweepAmount;
+    }
+
+    public String explorerTxUrlTemplate() {
+        return explorerTxUrlTemplate;
+    }
+
+    public boolean isToken() {
+        return tokenContractAddress != null && !tokenContractAddress.isBlank();
+    }
+
+    public void updateConfiguration(
+        String expectedChainId,
+        String tokenContractAddress,
+        Integer tokenDecimals,
+        boolean depositEnabled,
+        boolean withdrawalEnabled,
+        boolean sweepEnabled,
+        BigDecimal minSweepAmount,
+        BigDecimal withdrawalFee,
+        String explorerTxUrlTemplate,
+        Instant now
+    ) {
+        this.expectedChainId = expectedChainId == null || expectedChainId.isBlank() ? null : expectedChainId.trim();
+        this.tokenContractAddress = tokenContractAddress == null || tokenContractAddress.isBlank() ? null : tokenContractAddress.trim();
+        this.tokenDecimals = tokenDecimals;
+        this.depositEnabled = depositEnabled;
+        this.withdrawalEnabled = withdrawalEnabled;
+        this.sweepEnabled = sweepEnabled;
+        this.minSweepAmount = minSweepAmount == null ? BigDecimal.ZERO : requireNonNegative(minSweepAmount, "minSweepAmount");
+        if (withdrawalFee != null) {
+            this.withdrawalFee = requireNonNegative(withdrawalFee, "withdrawalFee");
+        }
+        this.explorerTxUrlTemplate = explorerTxUrlTemplate == null || explorerTxUrlTemplate.isBlank() ? null : explorerTxUrlTemplate.trim();
+        this.updatedAt = Objects.requireNonNull(now, "now");
     }
 
     public static String normalizeNetworkCode(String value) {

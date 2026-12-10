@@ -32,16 +32,53 @@ class ProductionReadinessValidatorTest {
             .withProperty("HELIUM_CUSTODY_SIGNING_WORKER_ENABLED", "true")
             .withProperty("HELIUM_WALLET_BROADCAST_WORKER_ENABLED", "true")
             .withProperty("HELIUM_WALLET_CONFIRMATION_WORKER_ENABLED", "true")
+            .withProperty("HELIUM_WALLET_STUCK_MONITOR_ENABLED", "true")
+            .withProperty("HELIUM_EMAIL_ENABLED", "true")
+            .withProperty("HELIUM_EMAIL_BASE_URL", "https://api.resend.com")
             .withProperty("HELIUM_BTC_RPC_NODES", "https://btc-primary.example,https://btc-secondary.example")
             .withProperty("HELIUM_ETH_RPC_NODES", "https://eth-primary.example,https://eth-secondary.example")
             .withProperty("HELIUM_SOL_RPC_NODES", "https://sol-primary.example,https://sol-secondary.example")
             .withProperty("HELIUM_SANCTIONS_BASE_URL", "https://sanctions.example")
-            .withProperty("HELIUM_SANCTIONS_API_TOKEN", "a-secure-sanctions-api-token-that-is-long-enough");
+            .withProperty("HELIUM_SANCTIONS_API_TOKEN", "a-secure-sanctions-api-token-that-is-long-enough")
+            .withProperty("HELIUM_ETH_CUSTODY_ADDRESS", "0x52908400098527886E0F7030069857D2E4169EE7")
+            .withProperty("HELIUM_SOL_FEE_PAYER", "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU")
+            .withProperty("helium.wallet.blockchain.consensus.minimum-healthy-providers", "2")
+            .withProperty("helium.wallet.blockchain.consensus.minimum-agreement", "2");
 
         ProductionReadinessValidator validator = new ProductionReadinessValidator(environment);
 
         assertThatCode(() -> validator.run(new DefaultApplicationArguments(new String[0])))
             .doesNotThrowAnyException();
+    }
+
+    @Test
+    void productionRejectsInvalidEthChecksumOrMissingSolFeePayerOrWeakConsensus() {
+        MockEnvironment environment = new MockEnvironment()
+            .withProperty("HELIUM_JWT_SECRET", "a-secure-production-jwt-secret-that-is-long-enough")
+            .withProperty("HELIUM_TOTP_ENCRYPTION_KEY", "a-secure-production-totp-key-that-is-long-enough")
+            .withProperty("HELIUM_API_KEY_PEPPER", "a-secure-production-api-pepper-that-is-long-enough")
+            .withProperty("HELIUM_DB_PASSWORD", "a-secure-production-database-password-that-is-long-enough")
+            .withProperty("HELIUM_REDIS_PASSWORD", "a-secure-production-redis-password-that-is-long-enough")
+            .withProperty("HELIUM_WALLET_CHAIN_MONITOR_ENABLED", "true")
+            .withProperty("HELIUM_WALLET_BUILDER_WORKER_ENABLED", "true")
+            .withProperty("HELIUM_CUSTODY_SIGNING_WORKER_ENABLED", "true")
+            .withProperty("HELIUM_WALLET_BROADCAST_WORKER_ENABLED", "true")
+            .withProperty("HELIUM_WALLET_CONFIRMATION_WORKER_ENABLED", "true")
+            .withProperty("HELIUM_BTC_RPC_NODES", "https://btc-primary.example")
+            .withProperty("HELIUM_ETH_RPC_NODES", "https://eth-primary.example")
+            .withProperty("HELIUM_SOL_RPC_NODES", "https://sol-primary.example")
+            .withProperty("HELIUM_SANCTIONS_BASE_URL", "https://sanctions.example")
+            .withProperty("HELIUM_SANCTIONS_API_TOKEN", "a-secure-sanctions-api-token-that-is-long-enough")
+            .withProperty("HELIUM_ETH_CUSTODY_ADDRESS", "0x52908400098527886E0F7030069857D2E4169Ee7")
+            .withProperty("HELIUM_SOL_FEE_PAYER", "not-valid-base58!")
+            .withProperty("helium.wallet.blockchain.consensus.minimum-healthy-providers", "1")
+            .withProperty("helium.wallet.blockchain.consensus.minimum-agreement", "1");
+
+        assertThatThrownBy(() -> new ProductionReadinessValidator(environment).run(new DefaultApplicationArguments(new String[0])))
+            .hasMessageContaining("HELIUM_ETH_CUSTODY_ADDRESS")
+            .hasMessageContaining("HELIUM_SOL_FEE_PAYER")
+            .hasMessageContaining("minimum-healthy-providers")
+            .hasMessageContaining("minimum-agreement");
     }
 
     @Test

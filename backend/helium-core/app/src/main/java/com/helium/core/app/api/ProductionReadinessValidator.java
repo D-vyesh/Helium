@@ -1,9 +1,20 @@
 package com.helium.core.app.api;
 
+import com.helium.core.wallet.application.CustodyProviderRouter;
+import com.helium.core.wallet.application.SolAddressPoolService;
+import com.helium.core.wallet.infrastructure.blockchain.HdAddressGenerator;
+import com.helium.core.wallet.domain.BlockchainNetwork;
+import com.helium.core.wallet.domain.CustodyKey;
+import com.helium.core.wallet.domain.CustodyKeyStatus;
+import com.helium.core.wallet.infrastructure.BlockchainNetworkRepository;
+import com.helium.core.wallet.infrastructure.CustodyKeyRepository;
+import com.helium.core.wallet.infrastructure.DepositAddressPoolRepository;
+import com.helium.core.wallet.infrastructure.HdWalletChainRepository;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
@@ -12,12 +23,7 @@ import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 
 /**
- * Refuses to start a production or staging process with the repository's safe local defaults.
- * This turns deployment placeholders into an explicit release gate instead of a
- * configuration mistake that could expose customer assets.
- *
- * <p>Staging only has to carry real secrets (JWT, TOTP encryption key, API-key pepper); production
- * must also have the chain, custody and sanctions integrations switched on.
+ * Refuses to start a production or staging process with safe local defaults or unprovisioned custody/RPCs.
  */
 @Component
 @Profile({"production", "staging"})
@@ -28,7 +34,6 @@ public class ProductionReadinessValidator implements ApplicationRunner {
         "HELIUM_API_KEY_PEPPER"
     );
 
-    /** Resolved properties holding the secrets, mapped to the defaults application.yml ships with. */
     private static final Map<String, String> SHIPPED_DEFAULTS = Map.of(
         "helium.auth.jwt-secret", "local-development-jwt-secret-change-me-minimum-32-bytes",
         "helium.auth.totp-encryption-key", "local-totp-encryption-key-32bytes!!",
@@ -38,9 +43,31 @@ public class ProductionReadinessValidator implements ApplicationRunner {
     private static final Set<String> KNOWN_DEFAULT_VALUES = Set.copyOf(SHIPPED_DEFAULTS.values());
 
     private final Environment environment;
+    private final BlockchainNetworkRepository networkRepository;
+    private final HdWalletChainRepository hdWalletChainRepository;
+    private final DepositAddressPoolRepository poolRepository;
+    private final CustodyKeyRepository custodyKeyRepository;
+    private final CustodyProviderRouter custodyProviderRouter;
 
     public ProductionReadinessValidator(Environment environment) {
+        this(environment, null, null, null, null, null);
+    }
+
+    @Autowired
+    public ProductionReadinessValidator(
+        Environment environment,
+        BlockchainNetworkRepository networkRepository,
+        HdWalletChainRepository hdWalletChainRepository,
+        DepositAddressPoolRepository poolRepository,
+        CustodyKeyRepository custodyKeyRepository,
+        CustodyProviderRouter custodyProviderRouter
+    ) {
         this.environment = environment;
+        this.networkRepository = networkRepository;
+        this.hdWalletChainRepository = hdWalletChainRepository;
+        this.poolRepository = poolRepository;
+        this.custodyKeyRepository = custodyKeyRepository;
+        this.custodyProviderRouter = custodyProviderRouter;
     }
 
     @Override
@@ -60,8 +87,7 @@ public class ProductionReadinessValidator implements ApplicationRunner {
             failOn(violations, "Staging");
             return;
         }
-        // Third-party passwords (Neon, Upstash) — we don't control their length
-        // or content, so we only verify they are present and non-blank.
+
         requireNonBlank("HELIUM_DB_PASSWORD", violations);
         requireNonBlank("HELIUM_REDIS_PASSWORD", violations);
         requireEnabled("HELIUM_WALLET_CHAIN_MONITOR_ENABLED", violations);
@@ -69,13 +95,95 @@ public class ProductionReadinessValidator implements ApplicationRunner {
         requireEnabled("HELIUM_CUSTODY_SIGNING_WORKER_ENABLED", violations);
         requireEnabled("HELIUM_WALLET_BROADCAST_WORKER_ENABLED", violations);
         requireEnabled("HELIUM_WALLET_CONFIRMATION_WORKER_ENABLED", violations);
+        requireEnabled("HELIUM_WALLET_STUCK_MONITOR_ENABLED", violations);
+        requireEnabled("HELIUM_EMAIL_ENABLED", violations);
+        requireNonLocalUrl("HELIUM_EMAIL_BASE_URL", violations);
         requireConfigured("HELIUM_BTC_RPC_NODES", violations);
         requireConfigured("HELIUM_ETH_RPC_NODES", violations);
         requireConfigured("HELIUM_SOL_RPC_NODES", violations);
         requireConfigured("HELIUM_SANCTIONS_BASE_URL", violations);
         requireSecret("HELIUM_SANCTIONS_API_TOKEN", violations);
+        requireMinInt("helium.wallet.blockchain.consensus.minimum-healthy-providers", 2, violations);
+        requireMinInt("helium.wallet.blockchain.consensus.minimum-agreement", 2, violations);
+        validateCustodyEnvAddresses(violations);
+        validateDatabaseChainAndCustodyReadiness(violations);
 
         failOn(violations, "Production");
+    }
+
+    private void validateCustodyEnvAddresses(Map<String, String> violations) {
+        String ethFrom = environment.getProperty(
+            "helium.wallet.custody.eth.from-address",
+            environment.getProperty("HELIUM_ETH_CUSTODY_ADDRESS", "")
+        );
+        if (!ethFrom.isBlank()) {
+            if (!HdAddressGenerator.isValidEvmAddress(ethFrom)) {
+                violations.put("HELIUM_ETH_CUSTODY_ADDRESS", "must be a valid non-zero 0x EVM address (with valid EIP-55 checksum if mixed-case)");
+            }
+        } else {
+            violations.put("HELIUM_ETH_CUSTODY_ADDRESS", "must be set for ETH/ERC-20 withdrawals");
+        }
+        String solPayer = environment.getProperty(
+            "helium.wallet.custody.sol.fee-payer",
+            environment.getProperty("HELIUM_SOL_FEE_PAYER", "")
+        );
+        if (solPayer.isBlank()) {
+            violations.put("HELIUM_SOL_FEE_PAYER", "must be set for SOL/SPL withdrawals");
+        } else {
+            try {
+                SolAddressPoolService.validateSolanaPublicKey(solPayer);
+            } catch (RuntimeException ex) {
+                violations.put("HELIUM_SOL_FEE_PAYER", "must decode to a valid 32-byte Base58 Ed25519 key");
+            }
+        }
+    }
+
+    private void validateDatabaseChainAndCustodyReadiness(Map<String, String> violations) {
+        if (networkRepository == null) {
+            return;
+        }
+        for (BlockchainNetwork network : networkRepository.findAll()) {
+            if (network.depositEnabled()) {
+                if ("SOL".equals(network.networkFamily())) {
+                    if (poolRepository != null && poolRepository.countByNetworkCodeAndAllocatedUserIdIsNull(network.networkCode()) == 0
+                        && poolRepository.countByNetworkCodeAndAllocatedUserIdIsNull("SOL") == 0) {
+                        violations.put("wallet_deposit_address_pool." + network.networkCode(), "no pre-provisioned Ed25519 SOL deposit addresses available");
+                    }
+                } else if (hdWalletChainRepository != null
+                    && hdWalletChainRepository.findByNetworkCode(network.networkFamily()).isEmpty()
+                    && hdWalletChainRepository.findByNetworkCode(network.networkCode()).isEmpty()) {
+                    violations.put("hd_wallet_chains." + network.networkCode(), "HD derivation xpub is not configured");
+                }
+            }
+            if (network.withdrawalEnabled() && custodyKeyRepository != null) {
+                CustodyKey activeKey = custodyKeyRepository.findByAssetCodeAndStatus(network.assetCode(), CustodyKeyStatus.ACTIVE)
+                    .or(() -> custodyKeyRepository.findByAssetCodeAndStatus(network.networkFamily(), CustodyKeyStatus.ACTIVE))
+                    .orElse(null);
+                if (activeKey == null) {
+                    violations.put("wallet_custody_keys." + network.networkCode(), "no ACTIVE custody key configured");
+                } else if (custodyProviderRouter != null) {
+                    try {
+                        custodyProviderRouter.requiredProvider(activeKey.provider());
+                    } catch (RuntimeException ex) {
+                        violations.put("custody_provider." + activeKey.provider(), ex.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    private void requireMinInt(String property, int minimum, Map<String, String> violations) {
+        int val = environment.getProperty(property, Integer.class, 1);
+        if (val < minimum) {
+            violations.put(property, "must be >= " + minimum + " in production");
+        }
+    }
+
+    private void requireNonLocalUrl(String property, Map<String, String> violations) {
+        String val = environment.getProperty(property, "");
+        if (val.isBlank() || val.contains("localhost") || val.contains("127.0.0.1")) {
+            violations.put(property, "must not point to localhost in production");
+        }
     }
 
     private static void failOn(Map<String, String> violations, String environmentName) {

@@ -17,6 +17,14 @@ public interface SanctionsScreeningProvider {
      */
     boolean isAddressSanctioned(String asset, String address);
 
+    default boolean isAddressSanctioned(String asset, String networkCode, String address) {
+        return isAddressSanctioned(asset, address);
+    }
+
+    default boolean isDepositSanctioned(String asset, String networkCode, String address, String txHash) {
+        return isAddressSanctioned(asset, networkCode, address);
+    }
+
     /**
      * True when the provider has what it needs to screen (endpoint and credentials). Callers that are
      * optional, such as registration and withdrawal-request screening, skip screening when this is

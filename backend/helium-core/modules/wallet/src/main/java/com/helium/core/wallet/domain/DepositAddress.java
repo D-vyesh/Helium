@@ -39,6 +39,15 @@ public class DepositAddress {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "derivation_index")
+    private Integer derivationIndex;
+
+    @Column(name = "key_alias", length = 160)
+    private String keyAlias;
+
+    @Column(name = "custody_provider", length = 80)
+    private String custodyProvider;
+
     protected DepositAddress() {
     }
 
@@ -83,5 +92,23 @@ public class DepositAddress {
 
     public DepositAddressStatus status() {
         return status;
+    }
+
+    public Integer derivationIndex() {
+        return derivationIndex;
+    }
+
+    public String keyAlias() {
+        return keyAlias;
+    }
+
+    public String custodyProvider() {
+        return custodyProvider;
+    }
+
+    public void attachCustodyMetadata(Integer derivationIndex, String keyAlias, String custodyProvider) {
+        this.derivationIndex = derivationIndex;
+        this.keyAlias = keyAlias == null || keyAlias.isBlank() ? null : keyAlias.trim();
+        this.custodyProvider = custodyProvider == null || custodyProvider.isBlank() ? null : custodyProvider.trim();
     }
 }

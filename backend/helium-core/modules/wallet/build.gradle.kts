@@ -12,6 +12,7 @@ dependencies {
 
     implementation("org.web3j:core:4.10.3")
     implementation("org.bitcoinj:bitcoinj-core:0.16.2")
+    implementation("software.amazon.awssdk:kms:2.29.45")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.zxing:javase:3.5.3")
     

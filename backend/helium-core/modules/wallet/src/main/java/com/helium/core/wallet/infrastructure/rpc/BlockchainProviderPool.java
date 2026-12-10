@@ -188,7 +188,17 @@ public class BlockchainProviderPool {
     }
 
     private static String normalizeChain(String chain) {
-        return chain == null ? "" : chain.trim().toUpperCase(Locale.ROOT);
+        String normalized = chain == null ? "" : chain.trim().toUpperCase(Locale.ROOT);
+        if ("USDT_ERC20".equals(normalized) || normalized.startsWith("ETH_") || normalized.contains("ERC20")) {
+            return "ETH";
+        }
+        if ("USDT_SPL".equals(normalized) || normalized.startsWith("SOL_") || normalized.contains("SPL")) {
+            return "SOL";
+        }
+        if (normalized.startsWith("BTC_")) {
+            return "BTC";
+        }
+        return normalized;
     }
 
     public static final class RpcProviderState {
@@ -198,10 +208,10 @@ public class BlockchainProviderPool {
         private volatile boolean manuallyDisabled;
         private volatile RpcProviderHealthState healthState = RpcProviderHealthState.HEALTHY;
         private volatile RpcCircuitState circuitState = RpcCircuitState.CLOSED;
-        private volatile int consecutiveFailures;
-        private volatile long requestCount;
-        private volatile long failureCount;
-        private volatile long timeoutCount;
+        private final java.util.concurrent.atomic.AtomicInteger consecutiveFailures = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicLong requestCount = new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicLong failureCount = new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicLong timeoutCount = new java.util.concurrent.atomic.AtomicLong();
         private volatile Duration lastLatency = Duration.ZERO;
         private volatile Long latestBlockHeight;
         private volatile Instant lastSuccessAt;
@@ -223,10 +233,10 @@ public class BlockchainProviderPool {
         public boolean manuallyDisabled() { return manuallyDisabled; }
         public RpcProviderHealthState healthState() { return healthState; }
         public RpcCircuitState circuitState() { return circuitState; }
-        public int consecutiveFailures() { return consecutiveFailures; }
-        public long requestCount() { return requestCount; }
-        public long failureCount() { return failureCount; }
-        public long timeoutCount() { return timeoutCount; }
+        public int consecutiveFailures() { return consecutiveFailures.get(); }
+        public long requestCount() { return requestCount.get(); }
+        public long failureCount() { return failureCount.get(); }
+        public long timeoutCount() { return timeoutCount.get(); }
         public Duration lastLatency() { return lastLatency; }
         public Long latestBlockHeight() { return latestBlockHeight; }
         public Instant lastSuccessAt() { return lastSuccessAt; }
@@ -246,7 +256,7 @@ public class BlockchainProviderPool {
                 case UNAVAILABLE -> 0;
             };
             long latencyPenalty = Math.min(40L, lastLatency.toMillis() / 100L);
-            return (int) Math.max(0, base - latencyPenalty - (consecutiveFailures * 10L));
+            return (int) Math.max(0, base - latencyPenalty - (consecutiveFailures.get() * 10L));
         }
 
         private boolean isEligible(Instant now, Duration recoveryTimeout) {
@@ -274,8 +284,8 @@ public class BlockchainProviderPool {
         }
 
         private void recordSuccess(Duration latency, Long observedBlockHeight, Instant now) {
-            requestCount++;
-            consecutiveFailures = 0;
+            requestCount.incrementAndGet();
+            consecutiveFailures.set(0);
             lastLatency = latency == null ? Duration.ZERO : latency;
             lastSuccessAt = now;
             if (observedBlockHeight != null && observedBlockHeight >= 0) {
@@ -288,9 +298,9 @@ public class BlockchainProviderPool {
         }
 
         private void recordFailure(Throwable failure, Instant now, int failureThreshold, Duration recoveryTimeout) {
-            requestCount++;
-            failureCount++;
-            consecutiveFailures++;
+            requestCount.incrementAndGet();
+            failureCount.incrementAndGet();
+            int currentConsecutive = consecutiveFailures.incrementAndGet();
             lastFailureAt = now;
             if (failure != null && failure.getMessage() != null && failure.getMessage().contains("HTTP 429")) {
                 openedAt = now;
@@ -299,7 +309,7 @@ public class BlockchainProviderPool {
                 healthState = RpcProviderHealthState.DEGRADED;
                 return;
             }
-            if (consecutiveFailures >= failureThreshold) {
+            if (currentConsecutive >= failureThreshold) {
                 openedAt = now;
                 circuitState = RpcCircuitState.OPEN;
                 healthState = RpcProviderHealthState.UNAVAILABLE;
@@ -309,7 +319,7 @@ public class BlockchainProviderPool {
         }
 
         private void recordTimeout(Instant now, int failureThreshold, Duration recoveryTimeout) {
-            timeoutCount++;
+            timeoutCount.incrementAndGet();
             recordFailure(new IllegalStateException("RPC timeout"), now, failureThreshold, recoveryTimeout);
         }
 
@@ -339,7 +349,7 @@ public class BlockchainProviderPool {
             manuallyDisabled = false;
             circuitState = RpcCircuitState.HALF_OPEN;
             healthState = RpcProviderHealthState.DEGRADED;
-            consecutiveFailures = 0;
+            consecutiveFailures.set(0);
         }
 
         private void applyPersistedManualState(boolean disabled, Instant disabledAt) {

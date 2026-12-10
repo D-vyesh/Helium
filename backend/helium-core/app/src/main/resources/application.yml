@@ -83,6 +83,14 @@ helium:
     whitelist:
       # Waiting period before a new allowlist address is usable, and before switching enforcement off takes effect.
       activation-delay: ${HELIUM_WITHDRAWAL_WHITELIST_DELAY:24h}
+      force-enabled: ${HELIUM_WALLET_WHITELIST_FORCE_ENABLED:false}
+    kyc:
+      required: ${HELIUM_WALLET_KYC_REQUIRED:false}
+    sweep:
+      enabled: ${HELIUM_WALLET_SWEEP_ENABLED:false}
+      poll-interval-ms: ${HELIUM_WALLET_SWEEP_POLL_INTERVAL_MS:60000}
+    btc:
+      wallet-name: ${HELIUM_BTC_WATCH_WALLET:}
     chain-monitor:
       enabled: ${HELIUM_WALLET_CHAIN_MONITOR_ENABLED:false}
     custody:
@@ -93,6 +101,11 @@ helium:
       vault:
         address: ${HELIUM_VAULT_ADDRESS:}
         token: ${HELIUM_VAULT_TOKEN:}
+        namespace: ${HELIUM_VAULT_NAMESPACE:}
+      aws-kms:
+        enabled: ${HELIUM_AWS_KMS_ENABLED:false}
+        region: ${HELIUM_AWS_KMS_REGION:us-east-1}
+        endpoint: ${HELIUM_AWS_KMS_ENDPOINT:}
       offline:
         response-directory: ${HELIUM_OFFLINE_CUSTODY_RESPONSE_DIRECTORY:}
       signing:
@@ -138,7 +151,7 @@ helium:
     solana:
       broadcast:
         skip-preflight: ${HELIUM_SOLANA_BROADCAST_SKIP_PREFLIGHT:false}
-        commitment: ${HELIUM_SOLANA_BROADCAST_COMMITMENT:processed}
+        commitment: ${HELIUM_SOLANA_BROADCAST_COMMITMENT:confirmed}
   market-data:
     live:
       enabled: ${HELIUM_MARKET_DATA_LIVE_ENABLED:true}
@@ -172,5 +185,6 @@ helium:
       auction-duration-minutes: ${HELIUM_CIRCUIT_BREAKER_AUCTION_MINUTES:5}
   compliance:
     sanctions:
+      required: ${HELIUM_COMPLIANCE_SANCTIONS_REQUIRED:false}
       base-url: ${HELIUM_SANCTIONS_BASE_URL:}
       api-token: ${HELIUM_SANCTIONS_API_TOKEN:}

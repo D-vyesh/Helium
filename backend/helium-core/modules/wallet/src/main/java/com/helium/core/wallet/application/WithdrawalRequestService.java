@@ -41,6 +41,7 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
     private final WithdrawalQueueService withdrawalQueueService;
     private final WithdrawalWhitelistService whitelistService;
     private final WithdrawalSanctionsScreening sanctionsScreening;
+    private final WithdrawalRiskPolicyService riskPolicyService;
     private final Clock clock;
 
     public WithdrawalRequestService(
@@ -60,6 +61,33 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
         WithdrawalSanctionsScreening sanctionsScreening,
         Clock clock
     ) {
+        this(
+            withdrawalRepository, assetRepository, networkRepository, accountStatusPort,
+            actorService, lockService, ledgerAccounts, ledgerPostingPort, auditService,
+            withdrawalAddressValidator, withdrawalAuthorizationService, withdrawalQueueService,
+            whitelistService, sanctionsScreening, null, clock
+        );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WithdrawalRequestService(
+        WithdrawalRepository withdrawalRepository,
+        AssetRepository assetRepository,
+        BlockchainNetworkRepository networkRepository,
+        AccountStatusPort accountStatusPort,
+        WalletActorService actorService,
+        WalletIdempotencyLockService lockService,
+        WalletLedgerAccounts ledgerAccounts,
+        LedgerPostingPort ledgerPostingPort,
+        WalletAuditService auditService,
+        WithdrawalAddressValidator withdrawalAddressValidator,
+        WithdrawalAuthorizationService withdrawalAuthorizationService,
+        WithdrawalQueueService withdrawalQueueService,
+        WithdrawalWhitelistService whitelistService,
+        WithdrawalSanctionsScreening sanctionsScreening,
+        WithdrawalRiskPolicyService riskPolicyService,
+        Clock clock
+    ) {
         this.withdrawalRepository = withdrawalRepository;
         this.assetRepository = assetRepository;
         this.networkRepository = networkRepository;
@@ -74,6 +102,7 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
         this.withdrawalQueueService = withdrawalQueueService;
         this.whitelistService = whitelistService;
         this.sanctionsScreening = sanctionsScreening;
+        this.riskPolicyService = riskPolicyService;
         this.clock = clock;
     }
 
@@ -117,6 +146,9 @@ public class WithdrawalRequestService implements WithdrawalRequestPort {
             return WithdrawalApprovalService.toView(existing);
         }
         requireActiveUser(userId);
+        if (riskPolicyService != null) {
+            riskPolicyService.validateWithdrawalPolicy(userId, asset.code(), amount);
+        }
         whitelistService.requireAllowedDestination(userId, network.networkCode(), destinationAddress, command.destinationMemo());
         sanctionsScreening.requireNotSanctioned(userId, asset.code(), network.networkCode(), destinationAddress, "withdrawal request");
 

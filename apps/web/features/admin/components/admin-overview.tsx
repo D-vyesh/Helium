@@ -16,7 +16,16 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { pairLabel } from "@/features/market-data/hooks";
 import { heliumApi } from "@/lib/api/client";
 import { errorMessage } from "@/lib/api/errors";
-import type { AdminAuditRecord, AdminMarketControl, SessionUser, WithdrawalRecord } from "@/lib/api/types";
+import type {
+  AdminAuditRecord,
+  AdminBroadcastView,
+  AdminCustodyKeyView,
+  AdminIncidentView,
+  AdminMarketControl,
+  AdminRpcHealthView,
+  SessionUser,
+  WithdrawalRecord
+} from "@/lib/api/types";
 import { queryKeys } from "@/lib/query/keys";
 import { formatAmount, humanize, shortDate, truncateMiddle } from "@/lib/utils/format";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -27,6 +36,12 @@ export function AdminOverview() {
   const withdrawalsQuery = useQuery({ queryKey: queryKeys.adminPendingWithdrawals, queryFn: heliumApi.adminPendingWithdrawals, refetchInterval: 30_000 });
   const marketsQuery = useQuery({ queryKey: queryKeys.adminMarketControls, queryFn: heliumApi.adminMarkets });
   const auditQuery = useQuery({ queryKey: queryKeys.adminAudit, queryFn: heliumApi.adminAudit });
+  const custodyKeysQuery = useQuery({ queryKey: queryKeys.adminCustodyKeys, queryFn: heliumApi.adminCustodyKeys });
+  const broadcastsQuery = useQuery({ queryKey: queryKeys.adminBroadcasts, queryFn: heliumApi.adminBroadcasts });
+  const stuckQuery = useQuery({ queryKey: queryKeys.adminStuckBroadcasts, queryFn: heliumApi.adminStuckBroadcasts });
+  const rpcHealthQuery = useQuery({ queryKey: queryKeys.adminRpcHealth, queryFn: heliumApi.adminRpcHealth });
+  const incidentsQuery = useQuery({ queryKey: queryKeys.adminBlockchainIncidents, queryFn: heliumApi.adminBlockchainIncidents });
+  const openIncidents = incidentsQuery.data ?? [];
 
   const pending = withdrawalsQuery.data ?? [];
   const markets = marketsQuery.data ?? [];
@@ -61,6 +76,20 @@ export function AdminOverview() {
           },
           { value: "users", label: "Users", content: <UsersPanel query={usersQuery} /> },
           { value: "markets", label: "Markets", content: <MarketsPanel error={marketsQuery.error} loading={marketsQuery.isLoading} markets={markets} onRetry={() => void marketsQuery.refetch()} /> },
+          {
+            value: "custody",
+            label: "Custody & Ops",
+            badge: openIncidents.length ? <Badge tone="danger">{openIncidents.length}</Badge> : null,
+            content: (
+              <CustodyOpsPanel
+                broadcastsQuery={broadcastsQuery}
+                custodyKeysQuery={custodyKeysQuery}
+                incidentsQuery={incidentsQuery}
+                rpcHealthQuery={rpcHealthQuery}
+                stuckQuery={stuckQuery}
+              />
+            )
+          },
           { value: "audit", label: "Audit log", content: <AuditPanel query={auditQuery} /> }
         ]}
       />
@@ -134,8 +163,8 @@ function WithdrawalQueue({ query, users }: Readonly<{ query: ReturnType<typeof u
                 {truncateMiddle(withdrawal.destination, 8, 6)}
               </span>
             </Tooltip>,
-            <Badge key="status" tone={statusTone(withdrawal.status)}>
-              {humanize(withdrawal.status)}
+            <Badge key="status" tone={statusTone(withdrawal.queueStatus ?? withdrawal.status)}>
+              {humanize(withdrawal.queueStatus && withdrawal.status === "APPROVED" ? withdrawal.queueStatus : withdrawal.status)}
             </Badge>,
             <span className="inline-flex gap-1.5" key="actions">
               <Button disabled={withdrawal.status !== "REQUESTED"} onClick={() => setDecision({ kind: "reject", withdrawal })} size="sm" variant="ghost">
@@ -346,5 +375,135 @@ function AuditPanel({ query }: Readonly<{ query: ReturnType<typeof useQuery<Admi
         />
       )}
     </Card>
+  );
+}
+
+/* ---- Custody & Blockchain Ops -------------------------------------------- */
+
+function CustodyOpsPanel({
+  custodyKeysQuery,
+  broadcastsQuery,
+  stuckQuery,
+  rpcHealthQuery,
+  incidentsQuery
+}: Readonly<{
+  custodyKeysQuery: ReturnType<typeof useQuery<AdminCustodyKeyView[]>>;
+  broadcastsQuery: ReturnType<typeof useQuery<AdminBroadcastView[]>>;
+  stuckQuery: ReturnType<typeof useQuery<AdminBroadcastView[]>>;
+  rpcHealthQuery: ReturnType<typeof useQuery<AdminRpcHealthView>>;
+  incidentsQuery: ReturnType<typeof useQuery<AdminIncidentView[]>>;
+}>) {
+  const queryClient = useQueryClient();
+  const resolveIncident = useMutation({
+    mutationFn: ({ id, notes }: { id: string; notes: string }) => heliumApi.adminResolveBlockchainIncident(id, notes),
+    onSuccess: () => {
+      toast("Blockchain incident resolved", "success");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminBlockchainIncidents });
+    },
+    onError: (err) => toast(errorMessage(err), "danger")
+  });
+  const rpc = rpcHealthQuery.data;
+  const keys = custodyKeysQuery.data ?? [];
+  const broadcasts = broadcastsQuery.data ?? [];
+  const stuck = stuckQuery.data ?? [];
+  const incidents = incidentsQuery.data ?? [];
+
+  return (
+    <div className="space-y-5">
+      <section className="panel grid grid-cols-2 gap-5 rounded-lg p-5 lg:grid-cols-4">
+        <Stat label="RPC Status" value={rpc ? <Badge tone={statusTone(rpc.overallState)}>{humanize(rpc.overallState)}</Badge> : "…"} />
+        <Stat detail={rpc ? `${rpc.degradedProviders} degraded, ${rpc.unavailableProviders} down` : undefined} label="Healthy RPC Nodes" value={rpc?.healthyProviders ?? "—"} />
+        <Stat label="Active Custody Keys" value={keys.filter((k) => k.status === "ACTIVE").length} />
+        <Stat label="Stuck Broadcasts" value={<span className={stuck.length ? "text-warning" : undefined}>{stuck.length}</span>} />
+      </section>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Custody Keys</CardTitle>
+          <CardDescription>Configured HSM/KMS/Vault signing keys per asset.</CardDescription>
+        </CardHeader>
+        {!keys.length ? (
+          <EmptyState framed={false} title="No custody keys registered" />
+        ) : (
+          <DataTable
+            caption="Custody keys"
+            columns={["Asset", "Alias", "Version", "Provider", "Algorithm", "Status"]}
+            framed={false}
+            minWidth={720}
+            rowKey={(i) => `${keys[i].assetCode}-${keys[i].keyAlias}-${keys[i].keyVersion}`}
+            rows={keys.map((k) => [
+              k.assetCode,
+              <span className="font-mono text-xs" key="alias">{k.keyAlias}</span>,
+              k.keyVersion,
+              k.provider,
+              k.algorithm,
+              <Badge key="st" tone={statusTone(k.status)}>{k.status}</Badge>
+            ])}
+          />
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Blockchain Incidents</CardTitle>
+          <CardDescription>Open consensus disagreements or deep reorg alerts.</CardDescription>
+        </CardHeader>
+        {!incidents.length ? (
+          <EmptyState framed={false} title="No open blockchain incidents" />
+        ) : (
+          <DataTable
+            caption="Incidents"
+            columns={["Detected", "Network", "Type", "Transaction", "Status", { label: "Action", align: "right" }]}
+            framed={false}
+            minWidth={760}
+            rowKey={(i) => incidents[i].id}
+            rows={incidents.map((inc) => [
+              shortDate(inc.detectedAt),
+              inc.network,
+              humanize(inc.incidentType),
+              <span className="font-mono text-xs" key="tx">{truncateMiddle(inc.transactionId, 10, 8)}</span>,
+              <Badge key="st" tone={statusTone(inc.status)}>{inc.status}</Badge>,
+              <Button
+                disabled={resolveIncident.isPending || inc.status === "RESOLVED"}
+                key="act"
+                onClick={() => resolveIncident.mutate({ id: inc.id, notes: "Verified and cleared via Admin Ops" })}
+                size="sm"
+                variant="secondary"
+              >
+                Resolve
+              </Button>
+            ])}
+          />
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Recent Broadcasts</CardTitle>
+          <CardDescription>On-chain withdrawal broadcast attempts and fee paid.</CardDescription>
+        </CardHeader>
+        {!broadcasts.length ? (
+          <EmptyState framed={false} title="No broadcasts recorded" />
+        ) : (
+          <DataTable
+            caption="Recent broadcasts"
+            columns={["Created", "Asset", "Network", "Tx Hash", { label: "Fee", align: "right" }, "Status"]}
+            framed={false}
+            minWidth={760}
+            rowKey={(i) => broadcasts[i].id}
+            rows={broadcasts.slice(0, 25).map((b) => [
+              shortDate(b.createdAt),
+              b.assetCode,
+              b.networkCode,
+              <span className="font-mono text-xs" key="tx">{b.txHash ? truncateMiddle(b.txHash, 10, 8) : "—"}</span>,
+              b.feePaid == null ? "—" : formatAmount(b.feePaid),
+              <Tooltip key="st" label={b.errorReason ?? b.status}>
+                <Badge tone={statusTone(b.status)}>{b.status}</Badge>
+              </Tooltip>
+            ])}
+          />
+        )}
+      </Card>
+    </div>
   );
 }

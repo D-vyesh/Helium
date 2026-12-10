@@ -7,6 +7,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import org.springframework.stereotype.Component;
+import org.web3j.crypto.Hash;
+import org.web3j.utils.Numeric;
 
 @Component
 public class EthereumBroadcaster implements BlockchainBroadcastService {
@@ -28,8 +30,11 @@ public class EthereumBroadcaster implements BlockchainBroadcastService {
         if (!"SIGNED_EIP1559".equals(tx.format())) {
             throw new WalletValidationException("ETH broadcaster requires a signed EIP-1559 transaction");
         }
+        String rawHex = tx.serializedPayload();
+        String expectedTxHash = Numeric.toHexString(Hash.sha3(Numeric.hexStringToByteArray(rawHex)));
         Instant start = clock.instant();
-        String txHash = rpcClient.sendRawTransaction(tx.serializedPayload());
+        String rpcHash = rpcClient.sendRawTransaction(rawHex);
+        String txHash = (rpcHash == null || rpcHash.isBlank()) ? expectedTxHash : rpcHash;
         Instant now = clock.instant();
         return new BroadcastResult(
             tx.withdrawalId(),

@@ -63,14 +63,18 @@ public class AddressService implements AddressPort {
 
         DepositAddress address = addressRepository
             .findByUserIdAndAssetCodeAndNetworkCode(userId, asset.code(), network.networkCode())
-            .orElseGet(() -> addressRepository.save(DepositAddress.assign(
-                userId,
-                asset.code(),
-                network.networkCode(),
-                command.address(),
-                command.memo(),
-                clock.instant()
-            )));
+            .orElseGet(() -> {
+                DepositAddress created = DepositAddress.assign(
+                    userId,
+                    asset.code(),
+                    network.networkCode(),
+                    command.address(),
+                    command.memo(),
+                    clock.instant()
+                );
+                created.attachCustodyMetadata(command.derivationIndex(), command.keyAlias(), command.custodyProvider());
+                return addressRepository.save(created);
+            });
         auditService.record(WalletAuditEventType.DEPOSIT_ADDRESS_ASSIGNED, address.id(), actorId, address.address());
         return toView(address);
     }

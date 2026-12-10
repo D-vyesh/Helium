@@ -26,6 +26,15 @@ public class HdWalletChain {
     @Column(name = "current_index", nullable = false)
     private int currentIndex;
 
+    @Column(name = "derivation_scheme", nullable = false, length = 40)
+    private String derivationScheme;
+
+    @Column(name = "btc_network_params", nullable = false, length = 20)
+    private String btcNetworkParams;
+
+    @Column(name = "watch_wallet_name", length = 80)
+    private String watchWalletName;
+
     @Version
     @Column(name = "version", nullable = false)
     private long version;
@@ -33,10 +42,33 @@ public class HdWalletChain {
     protected HdWalletChain() {}
 
     public HdWalletChain(String networkCode, String xpub, String derivationPath) {
+        this(
+            networkCode,
+            xpub,
+            derivationPath,
+            networkCode != null && networkCode.toUpperCase().startsWith("ETH") ? "BIP44_EVM"
+                : networkCode != null && networkCode.toUpperCase().startsWith("SOL") ? "SLIP10_ED25519"
+                : "BIP84_P2WPKH",
+            "MAINNET",
+            null
+        );
+    }
+
+    public HdWalletChain(
+        String networkCode,
+        String xpub,
+        String derivationPath,
+        String derivationScheme,
+        String btcNetworkParams,
+        String watchWalletName
+    ) {
         this.id = UUID.randomUUID();
-        this.networkCode = networkCode;
-        this.xpub = xpub;
-        this.derivationPath = derivationPath;
+        this.networkCode = BlockchainNetwork.normalizeNetworkCode(networkCode);
+        this.xpub = BlockchainNetwork.requireText(xpub, "xpub", 255);
+        this.derivationPath = BlockchainNetwork.requireText(derivationPath, "derivationPath", 255);
+        this.derivationScheme = BlockchainNetwork.requireText(derivationScheme, "derivationScheme", 40);
+        this.btcNetworkParams = btcNetworkParams == null || btcNetworkParams.isBlank() ? "MAINNET" : btcNetworkParams.trim().toUpperCase();
+        this.watchWalletName = watchWalletName == null || watchWalletName.isBlank() ? null : watchWalletName.trim();
         this.currentIndex = 0;
     }
 
@@ -49,4 +81,7 @@ public class HdWalletChain {
     public String xpub() { return xpub; }
     public String derivationPath() { return derivationPath; }
     public int currentIndex() { return currentIndex; }
+    public String derivationScheme() { return derivationScheme; }
+    public String btcNetworkParams() { return btcNetworkParams; }
+    public String watchWalletName() { return watchWalletName; }
 }

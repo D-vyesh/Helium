@@ -38,8 +38,16 @@ public class WalletAddressProvisioningService {
             }
         }
         BlockchainProvider provider = providerRegistry.getRequiredProvider(network);
-        String address = provider.generateAddress(asset, userId);
-        addressPort.assignDepositAddress(new AssignDepositAddressCommand(asset, network, address, null));
+        BlockchainProvider.GeneratedDepositAddress generated = provider.generateManagedAddress(asset, network, userId);
+        addressPort.assignDepositAddress(new AssignDepositAddressCommand(
+            asset,
+            network,
+            generated.address(),
+            null,
+            generated.derivationIndex(),
+            generated.keyAlias(),
+            generated.custodyProvider()
+        ));
         return readService.addresses(userId).stream()
             .filter(item -> asset.equals(item.asset()) && network.equals(item.network()))
             .findFirst()

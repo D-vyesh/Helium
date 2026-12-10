@@ -58,11 +58,9 @@ public class BroadcastAdminService {
     public List<BroadcastAdminView> stuckTransactions() {
         Instant cutoff = clock.instant().minus(stuckThreshold);
         return broadcastRepository
-            .findTop100ByStatusAndBroadcastedAtBeforeOrderByBroadcastedAtAsc(BlockchainBroadcastStatus.BROADCASTED, cutoff)
+            .findStuckUnconfirmedBroadcasts(cutoff)
             .stream()
-            .filter(broadcast -> confirmationRepository.findByWithdrawalId(broadcast.withdrawalId())
-                .map(confirmation -> confirmation.status() != WithdrawalConfirmationStatus.CONFIRMED)
-                .orElse(true))
+            .limit(100)
             .map(this::toBroadcastView)
             .toList();
     }

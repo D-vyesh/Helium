@@ -6,7 +6,11 @@ import type {
   CreatedApiKey,
   WithdrawalAuthorizationView,
   AdminAuditRecord,
+  AdminBroadcastView,
+  AdminCustodyKeyView,
+  AdminIncidentView,
   AdminMarketControl,
+  AdminRpcHealthView,
   AuthSession,
   BackupCodesResponse,
   Balance,
@@ -44,8 +48,11 @@ import type {
   TradeRecord,
   UserPreferences,
   UserPreferencesBody,
+  WalletAssetNetwork,
   WatchlistItem,
   WatchlistItemBody,
+  WhitelistEntry,
+  WhitelistView,
   WithdrawalRecord,
   WithdrawalRequestBody,
   WithdrawalView
@@ -116,14 +123,24 @@ export const heliumApi = {
     request<BackupCodesResponse>(`${prefix}/auth/mfa/totp/backup-codes/regenerate`, { method: "POST", body: { code } }),
 
   // ---- Wallet ----
+  walletAssets: () => request<WalletAssetNetwork[]>(`${prefix}/wallet/assets`),
   balances: () => request<Balance[]>(`${prefix}/wallet/balances`),
   depositAddresses: () => request<DepositAddress[]>(`${prefix}/wallet/addresses`),
   createDepositAddress: (body: { asset: string; network: string }) =>
     request<DepositAddress>(`${prefix}/wallet/addresses`, { method: "POST", body }),
   deposits: () => request<DepositRecord[]>(`${prefix}/wallet/deposits`),
   withdrawals: () => request<WithdrawalRecord[]>(`${prefix}/wallet/withdrawals`),
+  withdrawalAuthorizationStatus: (withdrawalId: string) =>
+    request<WithdrawalAuthorizationView>(`${prefix}/wallet/withdrawals/${encodeURIComponent(withdrawalId)}/authorization`),
   requestWithdrawal: (body: WithdrawalRequestBody) =>
     request<WithdrawalView>(`${prefix}/wallet/withdrawals`, { method: "POST", body }),
+  whitelist: () => request<WhitelistView>(`${prefix}/wallet/whitelist`),
+  addWhitelistEntry: (body: { asset: string; network: string; address: string; memo?: string; label?: string; totpCode?: string }) =>
+    request<WhitelistEntry>(`${prefix}/wallet/whitelist`, { method: "POST", body }),
+  removeWhitelistEntry: (entryId: string) =>
+    request<void>(`${prefix}/wallet/whitelist/${encodeURIComponent(entryId)}`, { method: "DELETE" }),
+  setWhitelistEnforcement: (body: { enforced: boolean; totpCode?: string }) =>
+    request<WhitelistView>(`${prefix}/wallet/whitelist/enforcement`, { method: "PUT", body }),
   confirmWithdrawalEmail: (withdrawalId: string, token: string) =>
     request<WithdrawalAuthorizationView>(`${prefix}/wallet/withdrawals/${encodeURIComponent(withdrawalId)}/authorization/email`, {
       method: "POST",
@@ -213,6 +230,13 @@ export const heliumApi = {
     request<WithdrawalView>(`${prefix}/admin/withdrawals/${encodeURIComponent(withdrawalId)}/approve`, { method: "POST", body: {} }),
   rejectWithdrawal: (withdrawalId: string, reason: string) =>
     request<WithdrawalView>(`${prefix}/admin/withdrawals/${encodeURIComponent(withdrawalId)}/reject`, { method: "POST", body: { reason } }),
+  adminCustodyKeys: () => request<AdminCustodyKeyView[]>(`${prefix}/admin/custody/keys`),
+  adminBroadcasts: () => request<AdminBroadcastView[]>(`${prefix}/admin/broadcasts`),
+  adminStuckBroadcasts: () => request<AdminBroadcastView[]>(`${prefix}/admin/stuck-transactions`),
+  adminRpcHealth: () => request<AdminRpcHealthView>(`${prefix}/admin/blockchain/health`),
+  adminBlockchainIncidents: () => request<AdminIncidentView[]>(`${prefix}/admin/blockchain/incidents`),
+  adminResolveBlockchainIncident: (id: string, notes: string) =>
+    request<AdminIncidentView>(`${prefix}/admin/blockchain/incidents/${encodeURIComponent(id)}/resolve`, { method: "POST", body: { notes } }),
   reconciliationReports: () => request<ReconciliationReport[]>(`${prefix}/admin/reconciliation`),
   reconciliationDiscrepancies: () => request<ReconciliationDiscrepancy[]>(`${prefix}/admin/reconciliation/discrepancies`),
   exportReconciliationCsv: () => request<string>(`${prefix}/admin/reconciliation.csv`, { text: true })

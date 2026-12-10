@@ -1,5 +1,6 @@
 package com.helium.core.wallet.application;
 
+import com.helium.core.wallet.domain.BlockchainNetwork;
 import com.helium.core.wallet.domain.CustodyKey;
 import com.helium.core.wallet.domain.CustodyKeyStatus;
 import com.helium.core.wallet.domain.CustodySigningAuditEvent;
@@ -11,6 +12,7 @@ import com.helium.core.wallet.domain.Withdrawal;
 import com.helium.core.wallet.domain.WithdrawalQueueItem;
 import com.helium.core.wallet.domain.WithdrawalQueueStatus;
 import com.helium.core.wallet.domain.WithdrawalStatus;
+import com.helium.core.wallet.infrastructure.BlockchainNetworkRepository;
 import com.helium.core.wallet.infrastructure.CustodyKeyRepository;
 import com.helium.core.wallet.infrastructure.CustodySigningAuditEventRepository;
 import com.helium.core.wallet.infrastructure.SignedTransactionRepository;
@@ -26,6 +28,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,8 +42,10 @@ public class CustodySigningService {
     private final UnsignedTransactionRepository unsignedTransactionRepository;
     private final SignedTransactionRepository signedTransactionRepository;
     private final CustodyKeyRepository custodyKeyRepository;
+    private final BlockchainNetworkRepository networkRepository;
     private final CustodySigningAuditEventRepository signingAuditRepository;
     private final WithdrawalQueueService queueService;
+    private final WithdrawalQueueFailureRecorder failureRecorder;
     private final WalletAuditService walletAuditService;
     private final CustodyProviderRouter providerRouter;
     private final TransactionSignatureAssemblerRouter assemblerRouter;
@@ -67,13 +72,40 @@ public class CustodySigningService {
         MeterRegistry meterRegistry,
         @Value("${helium.wallet.custody.signing.max-retries:5}") int maxRetries
     ) {
+        this(
+            withdrawalRepository, queueRepository, unsignedTransactionRepository, signedTransactionRepository,
+            custodyKeyRepository, null, signingAuditRepository, queueService, null, walletAuditService,
+            providerRouter, assemblerRouter, clock, meterRegistry, maxRetries
+        );
+    }
+
+    @Autowired
+    public CustodySigningService(
+        WithdrawalRepository withdrawalRepository,
+        WithdrawalQueueRepository queueRepository,
+        UnsignedTransactionRepository unsignedTransactionRepository,
+        SignedTransactionRepository signedTransactionRepository,
+        CustodyKeyRepository custodyKeyRepository,
+        BlockchainNetworkRepository networkRepository,
+        CustodySigningAuditEventRepository signingAuditRepository,
+        WithdrawalQueueService queueService,
+        WithdrawalQueueFailureRecorder failureRecorder,
+        WalletAuditService walletAuditService,
+        CustodyProviderRouter providerRouter,
+        TransactionSignatureAssemblerRouter assemblerRouter,
+        Clock clock,
+        MeterRegistry meterRegistry,
+        @Value("${helium.wallet.custody.signing.max-retries:5}") int maxRetries
+    ) {
         this.withdrawalRepository = withdrawalRepository;
         this.queueRepository = queueRepository;
         this.unsignedTransactionRepository = unsignedTransactionRepository;
         this.signedTransactionRepository = signedTransactionRepository;
         this.custodyKeyRepository = custodyKeyRepository;
+        this.networkRepository = networkRepository;
         this.signingAuditRepository = signingAuditRepository;
         this.queueService = queueService;
+        this.failureRecorder = failureRecorder;
         this.walletAuditService = walletAuditService;
         this.providerRouter = providerRouter;
         this.assemblerRouter = assemblerRouter;
@@ -87,6 +119,7 @@ public class CustodySigningService {
         Gauge.builder("custody.queue.depth", queueRepository,
             repository -> repository.findTop50ByStatusInOrderByUpdatedAtAsc(List.of(
                 WithdrawalQueueStatus.WAITING_SIGNER,
+                WithdrawalQueueStatus.AWAITING_OFFLINE_SIGNATURE,
                 WithdrawalQueueStatus.SIGN_FAILED
             )).size()
         ).register(meterRegistry);
@@ -102,14 +135,15 @@ public class CustodySigningService {
         if (queueItem.status() == WithdrawalQueueStatus.SIGN_FAILED) {
             retryCount.increment();
         }
-        UnsignedTransaction unsignedTransaction = unsignedTransactionRepository.findByWithdrawalId(withdrawalId)
+        UnsignedTransaction unsignedTransaction = unsignedTransactionRepository.findByWithdrawalIdAndActiveTrue(withdrawalId)
             .orElseThrow(() -> new WalletValidationException("unsigned transaction was not found"));
-        CustodyKey custodyKey = custodyKeyRepository.findByAssetCodeAndStatus(withdrawal.assetCode(), CustodyKeyStatus.ACTIVE)
-            .orElseThrow(() -> new WalletValidationException("no active custody key is configured for " + withdrawal.assetCode()));
-        TransactionSignatureAssembler assembler = assemblerRouter.requiredAssembler(withdrawal.assetCode());
+        CustodyKey custodyKey = resolveActiveCustodyKey(withdrawal);
+        TransactionSignatureAssembler assembler = assemblerRouter.requiredAssembler(withdrawal.networkCode());
         CustodyProvider provider = providerRouter.requiredProvider(custodyKey.provider());
 
-        queueService.beginSigning(withdrawal, SIGNER_ACTOR);
+        if (queueItem.status() != WithdrawalQueueStatus.SIGNING) {
+            queueService.beginSigning(withdrawal, SIGNER_ACTOR);
+        }
         SigningRequest request = assembler.prepare(unsignedTransaction, custodyKey);
         signingRequests.increment();
         walletAuditService.record(WalletAuditEventType.CUSTODY_SIGNING_STARTED, withdrawal.id(), SIGNER_ACTOR, custodyKey.keyAlias());
@@ -117,9 +151,10 @@ public class CustodySigningService {
         try {
             SigningResult result = signingLatency.record(() -> provider.sign(request));
             SignedTransactionDraft signedDraft = assembler.assemble(unsignedTransaction, result, custodyKey);
-            signedTransactionRepository.findByWithdrawalId(withdrawalId).orElseGet(() -> signedTransactionRepository.save(
-                SignedTransaction.record(
+            signedTransactionRepository.findByWithdrawalIdAndActiveTrue(withdrawalId).orElseGet(() -> signedTransactionRepository.save(
+                SignedTransaction.recordAttempt(
                     withdrawal.id(),
+                    unsignedTransaction.attemptVersion(),
                     unsignedTransaction.id(),
                     withdrawal.assetCode(),
                     withdrawal.networkCode(),
@@ -138,25 +173,51 @@ public class CustodySigningService {
             signingSuccess.increment();
             walletAuditService.record(WalletAuditEventType.CUSTODY_SIGNING_SUCCEEDED, withdrawal.id(), SIGNER_ACTOR, custodyKey.keyAlias());
             queueService.markSigned(withdrawal, SIGNER_ACTOR);
+        } catch (OfflineSignaturePendingException pendingOffline) {
+            String msg = conciseReason(pendingOffline);
+            if (failureRecorder != null) {
+                failureRecorder.recordOfflineSignatureRequested(withdrawal.id(), SIGNER_ACTOR, msg);
+            } else {
+                queueService.markAwaitingOfflineSignature(withdrawal, SIGNER_ACTOR, msg);
+            }
         } catch (RuntimeException exception) {
             signingFailure.increment();
             String reason = conciseReason(exception);
             recordAudit(withdrawal, custodyKey, provider.providerName(), Duration.between(start, clock.instant()).toMillis(), false, reason);
-            walletAuditService.record(WalletAuditEventType.CUSTODY_SIGNING_FAILED, withdrawal.id(), SIGNER_ACTOR, reason);
-            if (queueItem.signAttempts() + 1 >= maxRetries) {
-                queueService.markSignFailed(withdrawal, SIGNER_ACTOR, reason);
-                queueService.fail(withdrawal, SIGNER_ACTOR, "maximum custody signing retries exceeded");
+            if (failureRecorder != null) {
+                failureRecorder.recordSignFailure(withdrawal.id(), SIGNER_ACTOR, reason, maxRetries);
             } else {
+                walletAuditService.record(WalletAuditEventType.CUSTODY_SIGNING_FAILED, withdrawal.id(), SIGNER_ACTOR, reason);
                 queueService.markSignFailed(withdrawal, SIGNER_ACTOR, reason);
+                if (queueItem.signAttempts() + 1 >= maxRetries) {
+                    queueService.fail(withdrawal, SIGNER_ACTOR, "maximum custody signing retries exceeded");
+                }
             }
         }
+    }
+
+    private CustodyKey resolveActiveCustodyKey(Withdrawal withdrawal) {
+        return custodyKeyRepository.findByAssetCodeAndStatus(withdrawal.assetCode(), CustodyKeyStatus.ACTIVE)
+            .or(() -> {
+                if (networkRepository == null) {
+                    return java.util.Optional.empty();
+                }
+                return networkRepository.findById(withdrawal.networkCode())
+                    .map(BlockchainNetwork::networkFamily)
+                    .flatMap(family -> custodyKeyRepository.findByAssetCodeAndStatus(family, CustodyKeyStatus.ACTIVE));
+            })
+            .orElseThrow(() -> new WalletValidationException(
+                "no active custody key is configured for " + withdrawal.assetCode() + " / " + withdrawal.networkCode()
+            ));
     }
 
     private void validateReady(Withdrawal withdrawal, WithdrawalQueueItem queueItem) {
         if (withdrawal.status() != WithdrawalStatus.APPROVED) {
             throw new WalletValidationException("withdrawal must be approved before custody signing");
         }
-        if (queueItem.status() != WithdrawalQueueStatus.WAITING_SIGNER && queueItem.status() != WithdrawalQueueStatus.SIGN_FAILED) {
+        if (queueItem.status() != WithdrawalQueueStatus.WAITING_SIGNER
+            && queueItem.status() != WithdrawalQueueStatus.SIGN_FAILED
+            && queueItem.status() != WithdrawalQueueStatus.AWAITING_OFFLINE_SIGNATURE) {
             throw new WalletValidationException("withdrawal queue is not ready for custody signing");
         }
     }
@@ -185,6 +246,8 @@ public class CustodySigningService {
 
     private static String conciseReason(RuntimeException exception) {
         String message = exception.getMessage();
-        return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message.substring(0, Math.min(500, message.length()));
+        return message == null || message.isBlank()
+            ? exception.getClass().getSimpleName()
+            : message.substring(0, Math.min(500, message.length()));
     }
 }

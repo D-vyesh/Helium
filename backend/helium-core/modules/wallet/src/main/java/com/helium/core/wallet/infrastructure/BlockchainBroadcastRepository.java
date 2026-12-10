@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface BlockchainBroadcastRepository extends JpaRepository<BlockchainBroadcast, UUID> {
     int countByWithdrawalId(UUID withdrawalId);
@@ -22,4 +24,17 @@ public interface BlockchainBroadcastRepository extends JpaRepository<BlockchainB
         BlockchainBroadcastStatus status,
         Instant before
     );
+
+    @Query("""
+        select b from BlockchainBroadcast b
+        where b.status = 'BROADCASTED'
+          and b.broadcastedAt < :cutoff
+          and not exists (
+              select 1 from WithdrawalConfirmation c
+              where c.withdrawalId = b.withdrawalId
+                and c.status = 'CONFIRMED'
+          )
+        order by b.broadcastedAt asc
+        """)
+    List<BlockchainBroadcast> findStuckUnconfirmedBroadcasts(@Param("cutoff") Instant cutoff);
 }

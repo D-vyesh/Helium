@@ -46,6 +46,7 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
     private final WalletAuditService auditService;
     private final WithdrawalAuthorizationService withdrawalAuthorizationService;
     private final WithdrawalQueueService withdrawalQueueService;
+    private final WithdrawalSanctionsScreening sanctionsScreening;
     private final java.time.Clock clock;
 
     public WithdrawalApprovalService(
@@ -64,6 +65,32 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
         WithdrawalQueueService withdrawalQueueService,
         java.time.Clock clock
     ) {
+        this(
+            withdrawalRepository, broadcastAttemptRepository, observationRepository,
+            assetRepository, networkRepository, accountStatusPort, actorService, lockService,
+            ledgerAccounts, ledgerPostingPort, auditService, withdrawalAuthorizationService,
+            withdrawalQueueService, null, clock
+        );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WithdrawalApprovalService(
+        WithdrawalRepository withdrawalRepository,
+        BroadcastAttemptRepository broadcastAttemptRepository,
+        ChainTransactionObservationRepository observationRepository,
+        AssetRepository assetRepository,
+        BlockchainNetworkRepository networkRepository,
+        AccountStatusPort accountStatusPort,
+        WalletActorService actorService,
+        WalletIdempotencyLockService lockService,
+        WalletLedgerAccounts ledgerAccounts,
+        LedgerPostingPort ledgerPostingPort,
+        WalletAuditService auditService,
+        WithdrawalAuthorizationService withdrawalAuthorizationService,
+        WithdrawalQueueService withdrawalQueueService,
+        WithdrawalSanctionsScreening sanctionsScreening,
+        java.time.Clock clock
+    ) {
         this.withdrawalRepository = withdrawalRepository;
         this.broadcastAttemptRepository = broadcastAttemptRepository;
         this.observationRepository = observationRepository;
@@ -77,6 +104,7 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
         this.auditService = auditService;
         this.withdrawalAuthorizationService = withdrawalAuthorizationService;
         this.withdrawalQueueService = withdrawalQueueService;
+        this.sanctionsScreening = sanctionsScreening;
         this.clock = clock;
     }
 
@@ -87,6 +115,15 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
         Withdrawal withdrawal = withdrawalForUpdate(command.withdrawalId());
         requireActiveWithdrawalUser(withdrawal);
         requirePayoutPolicy(withdrawal);
+        if (sanctionsScreening != null) {
+            sanctionsScreening.requireNotSanctioned(
+                withdrawal.userId(),
+                withdrawal.assetCode(),
+                withdrawal.networkCode(),
+                withdrawal.destinationAddress(),
+                "withdrawal approval"
+            );
+        }
         withdrawalAuthorizationService.requireConfirmed(withdrawal);
         withdrawal.approve(actorId, clock.instant());
         withdrawalQueueService.markApproved(withdrawal, actorId);
@@ -99,9 +136,10 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
     public WithdrawalView reject(RejectWithdrawalCommand command) {
         String actorId = actorService.requireOperationsActor();
         Withdrawal withdrawal = withdrawalForUpdate(command.withdrawalId());
-        requireActiveWithdrawalUser(withdrawal);
+        // Always allow admin/ops to reject a REQUESTED withdrawal and refund user funds even if account is frozen/suspended
         LedgerPostingResult release = releaseFunds(withdrawal, actorId);
         withdrawal.reject(actorId, command.reason(), release.transactionId(), clock.instant());
+        withdrawalQueueService.markCancelled(withdrawal, actorId, "rejected by operations: " + command.reason());
         auditService.record(WalletAuditEventType.WITHDRAWAL_REJECTED, withdrawal.id(), actorId, command.reason());
         return toView(withdrawal);
     }
@@ -113,8 +151,10 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
         Withdrawal withdrawal = withdrawalForUpdate(command.withdrawalId());
         requireActiveWithdrawalUser(withdrawal);
         requirePayoutPolicy(withdrawal);
-        if (NATIVE_ASSETS.contains(withdrawal.assetCode())) {
-            throw new WalletValidationException("native withdrawals must be broadcast by the wallet broadcaster");
+        BlockchainNetwork network = networkRepository.findById(withdrawal.networkCode())
+            .orElseThrow(() -> new WalletValidationException("network is not registered"));
+        if (Set.of("BTC", "ETH", "SOL").contains(network.networkFamily())) {
+            throw new WalletValidationException("on-chain withdrawals must be broadcast by the automated wallet broadcaster");
         }
         int attemptNumber = broadcastAttemptRepository.countByWithdrawalId(withdrawal.id()) + 1;
         broadcastAttemptRepository.save(BroadcastAttempt.recorded(
@@ -230,7 +270,7 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
             lines.add(new PostingLineCommand(fee.accountId(), PostingDirection.CREDIT, withdrawal.fee()));
         }
         String businessReference = "wallet:withdrawal-settle:" + withdrawal.id();
-        return ledgerPostingPort.post(new LedgerPostingCommand(
+        LedgerPostingResult settlement = ledgerPostingPort.post(new LedgerPostingCommand(
             LedgerTransactionType.WITHDRAWAL,
             businessReference,
             businessReference,
@@ -238,6 +278,26 @@ public class WithdrawalApprovalService implements WithdrawalApprovalPort {
             AuditMetadata.of(actorId, "wallet", businessReference, withdrawal.clientRequestId(), "withdrawal confirmed"),
             lines
         ));
+        if (withdrawal.actualFeePaid() != null && withdrawal.actualFeePaid().signum() > 0) {
+            String nativeGasAsset = networkRepository.findById(withdrawal.networkCode())
+                .map(BlockchainNetwork::networkFamily)
+                .orElse(withdrawal.assetCode());
+            LedgerAccountView gasAccount = ledgerAccounts.gasExpense(withdrawal.networkCode(), nativeGasAsset);
+            LedgerAccountView hotSource = ledgerAccounts.hotWallet(nativeGasAsset, nativeGasAsset);
+            String gasRef = "wallet:withdrawal-gas:" + withdrawal.id();
+            ledgerPostingPort.post(new LedgerPostingCommand(
+                LedgerTransactionType.FEE,
+                gasRef,
+                gasRef,
+                "actual on-chain gas fee paid",
+                AuditMetadata.of(actorId, "wallet", gasRef, withdrawal.clientRequestId(), "on-chain withdrawal fee"),
+                List.of(
+                    new PostingLineCommand(gasAccount.accountId(), PostingDirection.DEBIT, withdrawal.actualFeePaid()),
+                    new PostingLineCommand(hotSource.accountId(), PostingDirection.CREDIT, withdrawal.actualFeePaid())
+                )
+            ));
+        }
+        return settlement;
     }
 
     static WithdrawalView toView(Withdrawal withdrawal) {

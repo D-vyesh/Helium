@@ -32,6 +32,11 @@ export function WithdrawalConfirm() {
   const [state, setState] = useState<WithdrawalAuthorizationView | null>(null);
   const [code, setCode] = useState("");
   const withdrawals = useQuery({ queryKey: queryKeys.withdrawals, queryFn: heliumApi.withdrawals, enabled: Boolean(withdrawalId) });
+  const authStatus = useQuery({
+    queryKey: queryKeys.withdrawalAuthorization(withdrawalId),
+    queryFn: () => heliumApi.withdrawalAuthorizationStatus(withdrawalId),
+    enabled: Boolean(withdrawalId)
+  });
   const session = useQuery({ queryKey: queryKeys.session, queryFn: heliumApi.session });
 
   const refresh = () => {
@@ -60,11 +65,12 @@ export function WithdrawalConfirm() {
       />
     );
   }
-  if (withdrawals.isLoading || session.isLoading) return <LoadingState label="Loading withdrawal" rows={3} />;
+  if (withdrawals.isLoading || session.isLoading || authStatus.isLoading) return <LoadingState label="Loading withdrawal" rows={3} />;
 
   const withdrawal = withdrawals.data?.find((item) => item.id === withdrawalId);
-  const emailDone = state?.emailConfirmed ?? false;
-  const mfaDone = state?.mfaConfirmed ?? false;
+  const currentAuth = state ?? authStatus.data ?? null;
+  const emailDone = currentAuth?.emailConfirmed ?? false;
+  const mfaDone = currentAuth?.mfaConfirmed ?? false;
   const mfaEnabled = session.data?.mfaEnabled ?? false;
 
   if (emailDone && mfaDone) {

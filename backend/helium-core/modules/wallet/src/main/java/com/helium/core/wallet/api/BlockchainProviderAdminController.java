@@ -119,4 +119,24 @@ public class BlockchainProviderAdminController {
     ) {
         return observationService.observe(network, transactionId);
     }
+
+    @PostMapping("/chains/{network}/clear-deep-reorg")
+    public BlockchainChainCursorAdminView clearDeepReorg(@PathVariable String network) {
+        var state = chainMonitorStateRepository.findById(network.toUpperCase())
+            .orElseThrow(() -> new WalletValidationException("chain cursor was not found"));
+        state.clearDeepReorgReview(java.time.Instant.now());
+        var saved = chainMonitorStateRepository.save(state);
+        return new BlockchainChainCursorAdminView(
+            saved.networkCode(),
+            saved.lastObservedBlockHeight(),
+            saved.lastConfirmedBlockHeight(),
+            saved.reorgCheckpointBlockHeight(),
+            saved.scanCheckpointBlockHeight(),
+            saved.lastSuccessfulProvider(),
+            saved.lastObservedBlockHash(),
+            saved.lastObservedParentHash(),
+            saved.deepReorgReviewRequired(),
+            saved.updatedAt()
+        );
+    }
 }

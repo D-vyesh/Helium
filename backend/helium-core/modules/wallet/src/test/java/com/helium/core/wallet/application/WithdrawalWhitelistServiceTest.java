@@ -223,7 +223,7 @@ class WithdrawalWhitelistServiceTest {
     @Test
     void sanctionedAddressCannotBeAdded() {
         when(sanctions.isConfigured()).thenReturn(true);
-        when(sanctions.isAddressSanctioned("ETH", ADDRESS)).thenReturn(true);
+        when(sanctions.isAddressSanctioned("ETH", "ETH", ADDRESS)).thenReturn(true);
 
         assertThatThrownBy(() -> service.add(userId, add(ADDRESS, null), CONTEXT))
             .hasMessageContaining("cannot be used for withdrawals");

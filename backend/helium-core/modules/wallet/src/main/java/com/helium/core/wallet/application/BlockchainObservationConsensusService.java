@@ -37,6 +37,21 @@ public class BlockchainObservationConsensusService {
 
     public BlockchainObservationConsensus establish(String network, String transactionId, String expectedState) {
         List<BlockchainTransactionObservation> observations = observationService.observe(network, transactionId);
+        List<BlockchainTransactionObservation> failedOnChain = observations.stream()
+            .filter(BlockchainTransactionObservation::observed)
+            .filter(BlockchainTransactionObservation::isOnChainFailure)
+            .toList();
+        if (failedOnChain.size() >= minimumAgreement) {
+            disagreement.increment();
+            incidentService.openIfAbsent(network, transactionId, BlockchainConsensusStatus.ON_CHAIN_FAILED.name(), expectedState, observations);
+            return new BlockchainObservationConsensus(
+                BlockchainConsensusStatus.ON_CHAIN_FAILED,
+                observations,
+                0,
+                "transaction reverted/failed on-chain"
+            );
+        }
+
         List<BlockchainTransactionObservation> canonical = observations.stream()
             .filter(BlockchainTransactionObservation::observed)
             .filter(BlockchainTransactionObservation::canonical)

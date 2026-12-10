@@ -48,12 +48,29 @@ export type OrderStatus =
   | "EXPIRED"
   | "REJECTED";
 
-export type DepositStatus = "DETECTED" | "CONFIRMED" | "POSTED" | "REJECTED";
+export type DepositStatus =
+  | "DETECTED"
+  | "PENDING_CONFIRMATIONS"
+  | "CONFIRMED"
+  | "POSTED_TO_LEDGER"
+  | "CHAIN_REVIEW_REQUIRED"
+  | "POSTED"
+  | "FAILED"
+  | "REORGED"
+  | "REJECTED";
 export type WithdrawalStatus =
   | "REQUESTED"
+  | "VALIDATING"
   | "APPROVED"
+  | "WAITING_SIGN"
+  | "BUILDING_TRANSACTION"
+  | "TRANSACTION_BUILT"
+  | "BUILD_FAILED"
   | "WAITING_SIGNER"
+  | "SIGNING"
+  | "AWAITING_OFFLINE_SIGNATURE"
   | "SIGNED"
+  | "SIGN_FAILED"
   | "WAITING_BROADCAST"
   | "BROADCASTING"
   | "BROADCAST_FAILED"
@@ -61,8 +78,12 @@ export type WithdrawalStatus =
   | "CONFIRMING"
   | "CONFIRMATION_FAILED"
   | "REORG_DETECTED"
+  | "REVERTED_ON_CHAIN"
+  | "CHAIN_REVIEW_REQUIRED"
   | "PENDING_CONFIRMATIONS"
   | "REJECTED"
+  | "FAILED"
+  | "CANCELLED"
   | "CONFIRMED";
 
 // ---- Auth (AuthApiController) ----
@@ -180,6 +201,103 @@ export type WithdrawalRecord = {
   status: WithdrawalStatus | string;
   createdAt: string;
   txHash: string | null;
+  queueStatus?: WithdrawalStatus | string | null;
+  queueError?: string | null;
+};
+
+/** ApiReadService.WalletAssetNetworkDto */
+export type WalletAssetNetwork = {
+  asset: string;
+  network: string;
+  displayName: string;
+  networkFamily: string;
+  scale: number;
+  minimumWithdrawal: number;
+  withdrawalFee: number;
+  requiredConfirmations: number;
+  depositEnabled: boolean;
+  withdrawalEnabled: boolean;
+  token: boolean;
+  explorerTxUrlTemplate: string | null;
+};
+
+export type WhitelistEntry = {
+  id: string;
+  asset: string;
+  network: string;
+  address: string;
+  memo: string | null;
+  label: string | null;
+  createdAt: string;
+  activeFrom: string;
+  active: boolean;
+};
+
+export type WhitelistView = {
+  enforced: boolean;
+  enforcementEndsAt: string | null;
+  activationDelaySeconds: number;
+  entries: WhitelistEntry[];
+};
+
+export type AdminCustodyKeyView = {
+  assetCode: string;
+  keyAlias: string;
+  keyVersion: string;
+  provider: string;
+  algorithm: string;
+  status: string;
+  publicKeyAvailable: boolean;
+  createdAt: string;
+  activatedAt: string | null;
+  retiredAt: string | null;
+};
+
+export type AdminBroadcastView = {
+  id: string;
+  withdrawalId: string;
+  assetCode: string;
+  networkCode: string;
+  attemptNumber: number;
+  txHash: string | null;
+  status: string;
+  provider: string;
+  nodeId: string;
+  feePaid: number | null;
+  rpcLatencyMs: number | null;
+  errorReason: string | null;
+  broadcastedAt: string | null;
+  createdAt: string;
+};
+
+export type AdminRpcHealthView = {
+  overallState: string;
+  healthyProviders: number;
+  degradedProviders: number;
+  unavailableProviders: number;
+  providers: Array<{
+    id: string;
+    chain: string;
+    url: string;
+    healthState: string;
+    circuitState: string;
+    latestBlockHeight: number | null;
+    lastLatencyMs: number;
+    manuallyDisabled: boolean;
+  }>;
+};
+
+export type AdminIncidentView = {
+  id: string;
+  network: string;
+  transactionId: string;
+  incidentType: string;
+  expectedState: string;
+  status: string;
+  detectedAt: string;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  resolutionNotes: string | null;
 };
 
 /** WalletApiController.WithdrawalRequest (request body) */

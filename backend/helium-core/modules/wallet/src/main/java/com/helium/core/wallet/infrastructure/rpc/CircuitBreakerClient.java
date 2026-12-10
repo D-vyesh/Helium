@@ -59,15 +59,35 @@ public class CircuitBreakerClient {
     }
 
     public <T> java.util.List<RpcProviderCallResult<T>> executeOnEligibleProviders(String networkId, ProviderRpcCall<T> call) {
-        java.util.List<RpcProviderCallResult<T>> results = new java.util.ArrayList<>();
-        for (RpcProviderState provider : providerPool.eligibleProvidersForExecution(networkId)) {
+        java.util.List<RpcProviderState> eligible = providerPool.eligibleProvidersForExecution(networkId);
+        if (eligible.isEmpty()) {
+            return java.util.List.of();
+        }
+        if (eligible.size() == 1) {
+            RpcProviderState single = eligible.get(0);
             try {
-                results.add(RpcProviderCallResult.success(provider.id(), executeOnProvider(provider, nodeUrl -> call.execute(provider.id(), nodeUrl), false)));
+                return java.util.List.of(RpcProviderCallResult.success(
+                    single.id(), executeOnProvider(single, nodeUrl -> call.execute(single.id(), nodeUrl), false)
+                ));
             } catch (RuntimeException exception) {
-                results.add(RpcProviderCallResult.failure(provider.id(), exception));
+                return java.util.List.of(RpcProviderCallResult.failure(single.id(), exception));
             }
         }
-        return java.util.List.copyOf(results);
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.List<CompletableFuture<RpcProviderCallResult<T>>> futures = eligible.stream()
+                .map(provider -> CompletableFuture.<RpcProviderCallResult<T>>supplyAsync(() -> {
+                    try {
+                        return RpcProviderCallResult.success(
+                            provider.id(),
+                            executeOnProvider(provider, nodeUrl -> call.execute(provider.id(), nodeUrl), false)
+                        );
+                    } catch (RuntimeException exception) {
+                        return RpcProviderCallResult.failure(provider.id(), exception);
+                    }
+                }, executor))
+                .toList();
+            return futures.stream().map(CompletableFuture::join).toList();
+        }
     }
 
     private <T> T executeWithHedging(String networkId, RpcCall<T> call, long p95LatencyMs, boolean resultIsLatestBlock) {

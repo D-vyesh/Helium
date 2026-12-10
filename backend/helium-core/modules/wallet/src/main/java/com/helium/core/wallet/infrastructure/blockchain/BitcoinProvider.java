@@ -40,12 +40,21 @@ public class BitcoinProvider implements BlockchainProvider {
 
     @Override
     public String generateAddress(String asset, UUID userId) {
+        return generateManagedAddress(asset, "BTC", userId).address();
+    }
+
+    @Override
+    public GeneratedDepositAddress generateManagedAddress(String asset, String networkCode, UUID userId) {
         log.info("Generating deterministic BTC address via HD Wallet");
-        var chain = hdWalletRepo.findByNetworkCode("BTC")
+        var chain = hdWalletRepo.findByNetworkCodeForUpdate("BTC")
             .orElseThrow(() -> new IllegalStateException("BTC HD Wallet not configured"));
         int index = chain.allocateNextIndex();
         hdWalletRepo.save(chain);
-        return hdGenerator.deriveAddress("BTC", chain.xpub(), index);
+        String address = hdGenerator.deriveAddress("BTC", chain.xpub(), index, chain.btcNetworkParams());
+        if (chain.watchWalletName() != null && !chain.watchWalletName().isBlank()) {
+            rpcClient.importWatchAddress(chain.watchWalletName(), address, "user:" + userId);
+        }
+        return new GeneratedDepositAddress(address, index, null, null);
     }
 
     @Override
@@ -82,11 +91,16 @@ public class BitcoinProvider implements BlockchainProvider {
         return rpcClient.getCanonicalBlock(height);
     }
 
+    @Override
+    public void verifyExpectedChainId(com.helium.core.wallet.domain.BlockchainNetwork network) {
+        if (network != null) {
+            rpcClient.verifyChainIdentity(network.expectedChainId());
+        }
+    }
+
     private Map<String, String> activeBitcoinAddresses() {
-        return addressRepository.findAll().stream()
-            .filter(address -> "BTC".equals(address.networkCode()))
+        return addressRepository.findAllByNetworkCodeAndStatus("BTC", DepositAddressStatus.ACTIVE).stream()
             .filter(address -> "BTC".equals(address.assetCode()))
-            .filter(address -> address.status() == DepositAddressStatus.ACTIVE)
             .collect(Collectors.toMap(address -> normalizeAddress(address.address()), DepositAddress::address, (left, right) -> left));
     }
 

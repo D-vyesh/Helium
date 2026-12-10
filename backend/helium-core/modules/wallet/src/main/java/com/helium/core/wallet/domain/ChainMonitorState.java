@@ -112,6 +112,11 @@ public class ChainMonitorState {
         this.updatedAt = Objects.requireNonNull(now, "now");
     }
 
+    public void clearDeepReorgReview(Instant now) {
+        this.deepReorgReviewRequired = false;
+        this.updatedAt = Objects.requireNonNull(now, "now");
+    }
+
     public void advanceTo(long blockHeight, Instant now) {
         advanceTo(blockHeight, Math.min(lastConfirmedBlockHeight, blockHeight), Math.min(reorgCheckpointBlockHeight, blockHeight), now);
     }

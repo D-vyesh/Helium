@@ -37,6 +37,8 @@ public class WalletReconciliationService implements WalletReconciliationPort {
     private final BalanceQueryPort balanceQueryPort;
     private final WalletActorService actorService;
     private final WalletAuditService auditService;
+    private final com.helium.core.wallet.infrastructure.HotColdPolicyRepository hotColdPolicyRepository;
+    private final com.helium.core.wallet.infrastructure.blockchain.BlockchainProviderRegistry blockchainProviderRegistry;
     private final Clock clock;
 
     public WalletReconciliationService(
@@ -53,6 +55,30 @@ public class WalletReconciliationService implements WalletReconciliationPort {
         WalletAuditService auditService,
         Clock clock
     ) {
+        this(
+            chainMonitorStateRepository, depositRepository, withdrawalRepository, assetRepository,
+            networkRepository, observationRepository, discrepancyRepository, ledgerAccounts,
+            balanceQueryPort, actorService, auditService, null, null, clock
+        );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WalletReconciliationService(
+        ChainMonitorStateRepository chainMonitorStateRepository,
+        DepositRepository depositRepository,
+        WithdrawalRepository withdrawalRepository,
+        AssetRepository assetRepository,
+        BlockchainNetworkRepository networkRepository,
+        ChainTransactionObservationRepository observationRepository,
+        ReconciliationDiscrepancyRepository discrepancyRepository,
+        WalletLedgerAccounts ledgerAccounts,
+        BalanceQueryPort balanceQueryPort,
+        WalletActorService actorService,
+        WalletAuditService auditService,
+        com.helium.core.wallet.infrastructure.HotColdPolicyRepository hotColdPolicyRepository,
+        com.helium.core.wallet.infrastructure.blockchain.BlockchainProviderRegistry blockchainProviderRegistry,
+        Clock clock
+    ) {
         this.chainMonitorStateRepository = chainMonitorStateRepository;
         this.depositRepository = depositRepository;
         this.withdrawalRepository = withdrawalRepository;
@@ -64,6 +90,8 @@ public class WalletReconciliationService implements WalletReconciliationPort {
         this.balanceQueryPort = balanceQueryPort;
         this.actorService = actorService;
         this.auditService = auditService;
+        this.hotColdPolicyRepository = hotColdPolicyRepository;
+        this.blockchainProviderRegistry = blockchainProviderRegistry;
         this.clock = clock;
     }
 
@@ -173,6 +201,27 @@ public class WalletReconciliationService implements WalletReconciliationPort {
                 clock.instant()
             ));
             count++;
+        }
+        if (hotColdPolicyRepository != null && blockchainProviderRegistry != null) {
+            var policy = hotColdPolicyRepository.findByAssetCodeAndNetworkCode(assetCode, networkCode).orElse(null);
+            var provider = blockchainProviderRegistry.getProvider(networkCode).orElse(null);
+            if (policy != null && provider != null) {
+                BigDecimal onChainCustody = zeroIfNull(provider.getAddressBalance(assetCode, networkCode, policy.hotAddress()))
+                    .add(zeroIfNull(provider.getAddressBalance(assetCode, networkCode, policy.coldAddress())));
+                if (onChainCustody.compareTo(walletTotal) < 0) {
+                    discrepancyRepository.save(ReconciliationDiscrepancy.record(
+                        ReconciliationDiscrepancyType.CHAIN_WALLET_MISMATCH,
+                        assetCode,
+                        networkCode,
+                        walletTotal,
+                        ledgerTotal,
+                        onChainCustody,
+                        "live on-chain hot+cold custody balance is below wallet liabilities",
+                        clock.instant()
+                    ));
+                    count++;
+                }
+            }
         }
         return count;
     }

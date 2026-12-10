@@ -29,16 +29,20 @@ public class HttpSanctionsScreeningProvider implements SanctionsScreeningProvide
         @Value("${helium.compliance.sanctions.api-token:}") String apiToken
     ) {
         this.configured = !baseUrl.isBlank() && !apiToken.isBlank();
-        this.client = configured
-            ? builder
+        if (configured) {
+            var requestFactory = new org.springframework.http.client.JdkClientHttpRequestFactory(
+                java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
+            );
+            requestFactory.setReadTimeout(Duration.ofSeconds(10));
+            this.client = builder
                 .baseUrl(baseUrl)
                 .defaultHeader("Authorization", "Bearer " + apiToken)
                 .defaultHeader("Accept", MediaType.APPLICATION_JSON_VALUE)
-                .requestFactory(new org.springframework.http.client.JdkClientHttpRequestFactory(
-                    java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
-                ))
-                .build()
-            : null;
+                .requestFactory(requestFactory)
+                .build();
+        } else {
+            this.client = null;
+        }
     }
 
     @Override
@@ -57,8 +61,14 @@ public class HttpSanctionsScreeningProvider implements SanctionsScreeningProvide
 
     @Override
     public boolean isAddressSanctioned(String asset, String address) {
+        return isAddressSanctioned(asset, "", address);
+    }
+
+    @Override
+    public boolean isAddressSanctioned(String asset, String networkCode, String address) {
         return screened("address", Map.of(
             "asset", asset == null ? "" : asset,
+            "networkCode", networkCode == null ? "" : networkCode,
             "address", address == null ? "" : address
         ));
     }

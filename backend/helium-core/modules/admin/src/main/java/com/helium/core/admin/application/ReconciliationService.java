@@ -301,7 +301,7 @@ public class ReconciliationService implements ReconciliationPort {
 
     private BigDecimal walletTotal(String assetCode, String networkCode) {
         BigDecimal deposits = queryDecimal(
-            "select coalesce(sum(amount), 0) from wallet_deposits where asset_code = ? and network_code = ? and status = 'POSTED'",
+            "select coalesce(sum(amount), 0) from wallet_deposits where asset_code = ? and network_code = ? and status = 'POSTED_TO_LEDGER'",
             assetCode,
             networkCode
         );
@@ -356,7 +356,7 @@ public class ReconciliationService implements ReconciliationPort {
     }
 
     private BigDecimal walletAssetTotal(String assetCode) {
-        BigDecimal deposits = queryDecimal("select coalesce(sum(amount), 0) from wallet_deposits where asset_code = ? and status = 'POSTED'", assetCode);
+        BigDecimal deposits = queryDecimal("select coalesce(sum(amount), 0) from wallet_deposits where asset_code = ? and status = 'POSTED_TO_LEDGER'", assetCode);
         BigDecimal withdrawals = queryDecimal("select coalesce(sum(amount), 0) from wallet_withdrawals where asset_code = ? and status = 'CONFIRMED'", assetCode);
         return deposits.subtract(withdrawals).stripTrailingZeros();
     }
