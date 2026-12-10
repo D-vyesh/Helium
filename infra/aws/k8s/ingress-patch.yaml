@@ -1,0 +1,62 @@
+- op: replace
+  path: /metadata/annotations
+  value:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+- op: replace
+  path: /spec/ingressClassName
+  value: traefik
+- op: remove
+  path: /spec/tls
+- op: replace
+  path: /spec/rules
+  value:
+    # Point Cloudflare DNS A record for api.divyesh.site (or your chosen subdomain)
+    # to the EC2 Elastic IP with Proxy enabled (Cloudflare terminates HTTPS/WSS edge TLS).
+    - host: api.divyesh.site
+      http:
+        paths:
+          - path: /api/
+            pathType: Prefix
+            backend:
+              service:
+                name: helium-backend
+                port:
+                  number: 8080
+          - path: /ws/
+            pathType: Prefix
+            backend:
+              service:
+                name: helium-backend
+                port:
+                  number: 8080
+          - path: /actuator/health
+            pathType: Prefix
+            backend:
+              service:
+                name: helium-backend
+                port:
+                  number: 8080
+    # Fallback catch-all rule so direct IP health checks work before DNS cutover.
+    - http:
+        paths:
+          - path: /actuator/health
+            pathType: Prefix
+            backend:
+              service:
+                name: helium-backend
+                port:
+                  number: 8080
+          - path: /api/
+            pathType: Prefix
+            backend:
+              service:
+                name: helium-backend
+                port:
+                  number: 8080
+          - path: /ws/
+            pathType: Prefix
+            backend:
+              service:
+                name: helium-backend
+                port:
+                  number: 8080

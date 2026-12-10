@@ -16,6 +16,7 @@ import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PreDestroy;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,8 +25,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -36,7 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -60,6 +63,7 @@ public class LiveMarketDataService {
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
     private final ScheduledExecutorService reconnectExecutor;
+    private final ExecutorService refreshExecutor;
     private final Counter reconnectCounter;
     private final Counter droppedMessageCounter;
     private final Counter snapshotRebuildCounter;
@@ -68,6 +72,7 @@ public class LiveMarketDataService {
     private final ConcurrentMap<String, BookState> books = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, java.util.concurrent.locks.ReentrantLock> candleFetchLocks = new ConcurrentHashMap<>();
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean refreshInProgress = new AtomicBoolean(false);
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final AtomicInteger reconnectAttempts = new AtomicInteger(0);
     private final AtomicLong reconnects = new AtomicLong(0);
@@ -90,6 +95,7 @@ public class LiveMarketDataService {
         this.objectMapper = objectMapper;
         this.restClient = restClientBuilder.requestFactory(requestFactory()).baseUrl(properties.restBaseUrl()).build();
         this.reconnectExecutor = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("binance-market-stream-", 0).factory());
+        this.refreshExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.reconnectCounter = Counter.builder("helium_market_ws_reconnects_total").register(meterRegistry);
         this.droppedMessageCounter = Counter.builder("helium_market_dropped_messages_total").register(meterRegistry);
         this.snapshotRebuildCounter = Counter.builder("helium_market_snapshot_rebuilds_total").register(meterRegistry);
@@ -97,9 +103,11 @@ public class LiveMarketDataService {
         this.streamMessageTimer = Timer.builder("helium_market_stream_message_seconds").register(meterRegistry);
     }
 
-    private SimpleClientHttpRequestFactory requestFactory() {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(properties.restTimeout());
+    private JdkClientHttpRequestFactory requestFactory() {
+        HttpClient httpClient = HttpClient.newBuilder()
+            .connectTimeout(properties.restTimeout())
+            .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(properties.restTimeout());
         return factory;
     }
@@ -112,8 +120,11 @@ public class LiveMarketDataService {
             log.info("Live Binance market data is disabled");
             return;
         }
-        refreshAll();
+        if (cache.markets().isEmpty()) {
+            cache.putMarkets(configuredMarkets(), properties.cacheTtl());
+        }
         connectStream();
+        refreshExecutor.execute(this::refreshAll);
     }
 
     @Scheduled(fixedDelayString = "${HELIUM_MARKET_DATA_REST_REFRESH_MS:30000}")
@@ -249,42 +260,57 @@ public class LiveMarketDataService {
     }
 
     private void refreshAll() {
-        restRefreshTimer.record(() -> {
-            cache.putMarkets(loadMarkets(), properties.cacheTtl());
-            for (String symbol : properties.symbols()) {
-                try {
-                    refreshSymbol(symbol);
-                } catch (RuntimeException exception) {
-                    log.warn("Unable to refresh Binance market data for {}", symbol, exception);
+        if (!refreshInProgress.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            restRefreshTimer.record(() -> {
+                List<CompletableFuture<Void>> tasks = new ArrayList<>();
+                tasks.add(CompletableFuture.runAsync(
+                    () -> cache.putMarkets(loadMarkets(), properties.cacheTtl()),
+                    refreshExecutor
+                ));
+                for (String symbol : properties.symbols()) {
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "ticker", () -> refreshTicker(symbol)), refreshExecutor));
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "depth", () -> refreshDepth(symbol, false)), refreshExecutor));
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "trades", () -> refreshTrades(symbol)), refreshExecutor));
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "candles", () -> refreshCandles(symbol)), refreshExecutor));
                 }
-            }
-            publishStatus();
-        });
+                CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
+                publishStatus();
+            });
+        } finally {
+            refreshInProgress.set(false);
+        }
     }
 
-    private void refreshSymbol(String symbol) {
-        refreshTicker(symbol);
-        refreshDepth(symbol, false);
-        refreshTrades(symbol);
-        refreshCandles(symbol);
+    private void safeRefresh(String symbol, String feed, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException exception) {
+            log.warn("Unable to refresh Binance {} for {}", feed, symbol, exception);
+        }
     }
 
     private List<MarketView> loadMarkets() {
-        List<MarketView> markets = new ArrayList<>();
-        for (String symbol : properties.symbols()) {
-            try {
-                JsonNode root = restClient.get()
-                    .uri(uriBuilder -> uriBuilder.path("/api/v3/exchangeInfo").queryParam("symbol", symbol).build())
-                    .retrieve()
-                    .body(JsonNode.class);
-                JsonNode binanceMarket = root == null ? null : root.path("symbols").path(0);
-                markets.add(binanceMarket == null || binanceMarket.isMissingNode() ? configuredMarket(symbol) : toMarket(binanceMarket));
-            } catch (RuntimeException exception) {
-                log.warn("Unable to load Binance exchangeInfo for {}", symbol, exception);
-                markets.add(configuredMarket(symbol));
-            }
+        List<CompletableFuture<MarketView>> futures = properties.symbols().stream()
+            .map(symbol -> CompletableFuture.supplyAsync(() -> fetchMarketInfo(symbol), refreshExecutor))
+            .toList();
+        return futures.stream().map(CompletableFuture::join).toList();
+    }
+
+    private MarketView fetchMarketInfo(String symbol) {
+        try {
+            JsonNode root = restClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/api/v3/exchangeInfo").queryParam("symbol", symbol).build())
+                .retrieve()
+                .body(JsonNode.class);
+            JsonNode binanceMarket = root == null ? null : root.path("symbols").path(0);
+            return binanceMarket == null || binanceMarket.isMissingNode() ? configuredMarket(symbol) : toMarket(binanceMarket);
+        } catch (RuntimeException exception) {
+            log.warn("Unable to load Binance exchangeInfo for {}", symbol, exception);
+            return configuredMarket(symbol);
         }
-        return markets;
     }
 
     private void refreshTicker(String symbol) {
@@ -794,6 +820,7 @@ public class LiveMarketDataService {
             }
         }
         reconnectExecutor.shutdownNow();
+        refreshExecutor.shutdownNow();
     }
 
     private final class BinanceStreamHandler extends TextWebSocketHandler {

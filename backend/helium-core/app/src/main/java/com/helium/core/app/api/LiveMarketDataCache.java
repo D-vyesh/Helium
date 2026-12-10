@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
@@ -26,12 +28,13 @@ class LiveMarketDataCache {
     private static final TypeReference<List<TradeResponse>> TRADES = new TypeReference<>() {};
     private static final TypeReference<List<CandleResponse>> CANDLES = new TypeReference<>() {};
 
+    private static final long REDIS_LOCAL_FILL_TTL_MS = 2_000L;
+
     private final RedisInfrastructureService redis;
     private final ObjectMapper objectMapper;
     private final Counter hits;
     private final Counter misses;
-    private final ConcurrentMap<String, String> localCache = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Long> localExpiresAt = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, CachedEntry> localObjects = new ConcurrentHashMap<>();
 
     LiveMarketDataCache(RedisInfrastructureService redis, ObjectMapper objectMapper, MeterRegistry meterRegistry) {
         this.redis = redis;
@@ -106,40 +109,53 @@ class LiveMarketDataCache {
     }
 
     private void put(String key, Object value, Duration ttl) {
-        String payload = toJson(value);
-        localCache.put(key, payload);
-        localExpiresAt.put(key, System.currentTimeMillis() + ttl.toMillis());
-        redis.cacheMarketData("live:" + key, payload, ttl);
+        long expiresAt = System.currentTimeMillis() + Math.max(1L, ttl.toMillis());
+        localObjects.put(key, new CachedEntry(value, expiresAt));
+        if (redis.enabled()) {
+            redis.cacheMarketData("live:" + key, toJson(value), ttl);
+        }
     }
 
     private <T> Optional<T> get(String key, Class<T> type) {
-        return payload(key).map(value -> fromJson(value, type));
+        return getOrLoad(key, type::isInstance, raw -> fromJson(raw, type));
     }
 
     private <T> Optional<T> get(String key, TypeReference<T> type) {
-        return payload(key).map(value -> fromJson(value, type));
+        return getOrLoad(key, ignored -> true, raw -> fromJson(raw, type));
     }
 
-    private Optional<String> payload(String key) {
-        Optional<String> value = redis.cachedMarketData("live:" + key).or(() -> Optional.ofNullable(localPayload(key)));
-        if (value.isPresent()) {
+    @SuppressWarnings("unchecked")
+    private <T> Optional<T> getOrLoad(String key, Predicate<Object> typeCheck, Function<String, T> deserializer) {
+        CachedEntry local = localEntry(key);
+        if (local != null && typeCheck.test(local.value())) {
             hits.increment();
-        } else {
-            misses.increment();
+            return Optional.of((T) local.value());
         }
-        return value;
+        Optional<String> fromRedis = redis.cachedMarketData("live:" + key);
+        if (fromRedis.isPresent()) {
+            T parsed = deserializer.apply(fromRedis.get());
+            localObjects.put(key, new CachedEntry(parsed, System.currentTimeMillis() + REDIS_LOCAL_FILL_TTL_MS));
+            hits.increment();
+            return Optional.of(parsed);
+        }
+        misses.increment();
+        return Optional.empty();
     }
 
     @Nullable
-    private String localPayload(String key) {
-        Long expiresAt = localExpiresAt.get(key);
-        if (expiresAt != null && expiresAt < System.currentTimeMillis()) {
-            localCache.remove(key);
-            localExpiresAt.remove(key);
+    private CachedEntry localEntry(String key) {
+        CachedEntry entry = localObjects.get(key);
+        if (entry == null) {
             return null;
         }
-        return localCache.get(key);
+        if (entry.expiresAtMillis() < System.currentTimeMillis()) {
+            localObjects.remove(key, entry);
+            return null;
+        }
+        return entry;
     }
+
+    private record CachedEntry(Object value, long expiresAtMillis) {}
 
     private String toJson(Object value) {
         try {

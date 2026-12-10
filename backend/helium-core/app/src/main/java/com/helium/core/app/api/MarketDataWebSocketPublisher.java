@@ -1,6 +1,5 @@
 package com.helium.core.app.api;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helium.core.marketdata.application.MarketDataPublishedEventPort;
 import org.springframework.stereotype.Component;
@@ -48,18 +47,9 @@ public class MarketDataWebSocketPublisher implements MarketDataPublishedEventPor
 
     private void broadcast(String topic, String eventType, Object payload) {
         handler.broadcast(topic, eventType, payload);
-        redis.publishWebSocketFanout(topic, toJson(new FanoutPayload(eventType, payload)));
+        redis.publishWebSocketFanoutEvent(topic, objectMapper, eventType, payload);
     }
 
-    private String toJson(Object payload) {
-        try {
-            return objectMapper.writeValueAsString(payload);
-        } catch (JsonProcessingException exception) {
-            throw new IllegalStateException("Unable to serialize websocket fanout payload", exception);
-        }
-    }
-
-    private record FanoutPayload(String eventType, Object payload) {}
     private record MarketPayload(String market) {}
     private record TradePayload(String market, String executionId) {}
     private record CandlePayload(String market, String interval) {}

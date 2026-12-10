@@ -1,0 +1,19 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: helium-backend-pdb
+  namespace: helium
+spec:
+  $patch: delete
+  minAvailable: 2
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: helium-backend-pdb
+  namespace: helium
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: helium-backend

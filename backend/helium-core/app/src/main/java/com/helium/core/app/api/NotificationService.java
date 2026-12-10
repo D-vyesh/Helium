@@ -10,7 +10,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,6 +24,8 @@ public class NotificationService {
     private final ObjectMapper objectMapper;
     private final NotificationWebSocketHandler webSocketHandler;
     private final Clock clock;
+    @Nullable
+    private final RedisInfrastructureService redis;
 
     public NotificationService(
         JdbcTemplate jdbcTemplate,
@@ -29,10 +33,22 @@ public class NotificationService {
         NotificationWebSocketHandler webSocketHandler,
         Clock clock
     ) {
+        this(jdbcTemplate, objectMapper, webSocketHandler, clock, null);
+    }
+
+    @Autowired
+    public NotificationService(
+        JdbcTemplate jdbcTemplate,
+        ObjectMapper objectMapper,
+        NotificationWebSocketHandler webSocketHandler,
+        Clock clock,
+        @Nullable RedisInfrastructureService redis
+    ) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
         this.webSocketHandler = webSocketHandler;
         this.clock = clock;
+        this.redis = redis;
     }
 
     @Transactional
@@ -61,8 +77,8 @@ public class NotificationService {
             timestamp(now)
         );
         NotificationView notification = new NotificationView(id, userId, category, eventType, title, message, payload, false, now, null);
-        webSocketHandler.broadcast(userId, "notification", notification);
-        webSocketHandler.broadcast(userId, "unread-count", new UnreadCount(unreadCount(userId)));
+        publishNotificationEvent(userId, "notification", notification);
+        publishNotificationEvent(userId, "unread-count", new UnreadCount(unreadCount(userId)));
         return notification;
     }
 
@@ -120,7 +136,7 @@ public class NotificationService {
             notificationId,
             userId
         );
-        webSocketHandler.broadcast(userId, "unread-count", new UnreadCount(unreadCount(userId)));
+        publishNotificationEvent(userId, "unread-count", new UnreadCount(unreadCount(userId)));
     }
 
     @Transactional
@@ -134,7 +150,7 @@ public class NotificationService {
             timestamp(clock.instant()),
             userId
         );
-        webSocketHandler.broadcast(userId, "unread-count", new UnreadCount(unreadCount(userId)));
+        publishNotificationEvent(userId, "unread-count", new UnreadCount(unreadCount(userId)));
     }
 
     @Transactional
@@ -149,7 +165,14 @@ public class NotificationService {
             notificationId,
             userId
         );
-        webSocketHandler.broadcast(userId, "unread-count", new UnreadCount(unreadCount(userId)));
+        publishNotificationEvent(userId, "unread-count", new UnreadCount(unreadCount(userId)));
+    }
+
+    private void publishNotificationEvent(UUID userId, String type, Object payload) {
+        webSocketHandler.broadcast(userId, type, payload);
+        if (redis != null) {
+            redis.publishWebSocketFanoutEvent("notifications:" + userId, objectMapper, type, payload);
+        }
     }
 
     private NotificationView notification(ResultSet rs) throws SQLException {

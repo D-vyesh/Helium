@@ -1,0 +1,63 @@
+# Daily compressed pg_dump backup CronJob writing to host EBS (/var/backups/helium)
+# with 7-day local rotation. When provisioned via infra/aws/terraform, the host cron
+# syncs /var/backups/helium to the encrypted S3 backup bucket automatically.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: helium-postgres-backup
+  namespace: helium
+  labels:
+    app.kubernetes.io/name: helium-postgres-backup
+spec:
+  schedule: "0 20 * * *" # 01:30 IST daily
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: pg-backup
+              image: postgres:16-alpine
+              env:
+                - name: PGHOST
+                  value: helium-postgres
+                - name: PGDATABASE
+                  value: helium
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: helium-backend-secrets
+                      key: HELIUM_DB_USERNAME
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: helium-backend-secrets
+                      key: HELIUM_DB_PASSWORD
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  mkdir -p /backups
+                  FILE="/backups/helium-$(date +%Y%m%d-%H%M%S).dump"
+                  pg_dump -Fc -f "$FILE"
+                  find /backups -name "helium-*.dump" -mtime +7 -delete
+                  ls -lh "$FILE"
+              volumeMounts:
+                - name: host-backups
+                  mountPath: /backups
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 250m
+                  memory: 256Mi
+          volumes:
+            - name: host-backups
+              hostPath:
+                path: /var/backups/helium
+                type: DirectoryOrCreate

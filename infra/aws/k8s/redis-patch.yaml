@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: helium-redis
+  namespace: helium
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: redis
+          command:
+            - sh
+            - -c
+            - |
+              redis-server --appendonly yes --requirepass "$REDIS_PASSWORD" --maxmemory 192mb --maxmemory-policy allkeys-lru
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: redis-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

@@ -4,6 +4,27 @@ spring:
       on-profile: staging
   jpa:
     open-in-view: false
+  mvc:
+    servlet:
+      load-on-startup: 1
+  datasource:
+    hikari:
+      minimum-idle: ${HELIUM_DB_MIN_IDLE:5}
+      connection-timeout: ${HELIUM_DB_CONNECTION_TIMEOUT_MS:3000}
+      keepalive-time: ${HELIUM_DB_KEEPALIVE_MS:300000}
+      data-source-properties:
+        reWriteBatchedInserts: true
+        tcpKeepAlive: true
+
+server:
+  compression:
+    enabled: true
+    min-response-size: 1024
+    mime-types: application/json,application/problem+json,text/plain,text/css,application/javascript
+  tomcat:
+    keep-alive-timeout: 60s
+    max-keep-alive-requests: 1000
+    accept-count: 200
 
 management:
   endpoint:

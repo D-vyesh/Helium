@@ -1,0 +1,8 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: helium-backend-hpa
+  namespace: helium
+spec:
+  minReplicas: 1
+  maxReplicas: 2
