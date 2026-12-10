@@ -39,7 +39,50 @@ if ($LASTEXITCODE -ne 0) {
     throw "kubectl apply namespace failed (exit $LASTEXITCODE)"
 }
 
-# Create strong random secrets once (never overwrite existing live secrets)
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+
+function Read-DotEnvValues {
+    param([string]$Path)
+    $map = @{}
+    if (-not (Test-Path $Path)) {
+        return $map
+    }
+    foreach ($line in Get-Content -Path $Path) {
+        $trimmed = $line.Trim()
+        if ($trimmed -eq "" -or $trimmed.StartsWith("#")) {
+            continue
+        }
+        $eqIndex = $trimmed.IndexOf("=")
+        if ($eqIndex -le 0) {
+            continue
+        }
+        $k = $trimmed.Substring(0, $eqIndex).Trim()
+        $v = $trimmed.Substring($eqIndex + 1).Trim()
+        if (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'"))) {
+            if ($v.Length -ge 2) {
+                $v = $v.Substring(1, $v.Length - 2)
+            }
+        }
+        $map[$k] = $v
+    }
+    return $map
+}
+
+function Get-ConfigValue {
+    param([hashtable]$DotEnv, [string]$Name)
+    $fromEnv = [Environment]::GetEnvironmentVariable($Name)
+    if (-not [string]::IsNullOrWhiteSpace($fromEnv)) {
+        return $fromEnv
+    }
+    if ($DotEnv.ContainsKey($Name) -and -not [string]::IsNullOrWhiteSpace($DotEnv[$Name])) {
+        return $DotEnv[$Name]
+    }
+    return ""
+}
+
+$dotEnv = Read-DotEnvValues -Path (Join-Path $repoRoot ".env")
+
+# Create strong random secrets once (never overwrite existing DB/JWT/TOTP secrets)
 $existingSecret = Invoke-Kubectl -n $Namespace get secret helium-backend-secrets --ignore-not-found -o name
 if ([string]::IsNullOrWhiteSpace($existingSecret)) {
     Write-Host "Creating helium-backend-secrets with generated CSPRNG credentials..." -ForegroundColor Yellow
@@ -61,7 +104,26 @@ if ([string]::IsNullOrWhiteSpace($existingSecret)) {
     Write-Host "Reusing existing helium-backend-secrets in namespace '$Namespace'." -ForegroundColor Green
 }
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+# Sync optional mail transport credentials from environment or local .env without printing values
+$mailSecretData = @{}
+foreach ($secretKey in @("HELIUM_SMTP_USERNAME", "HELIUM_SMTP_PASSWORD", "HELIUM_EMAIL_RESEND_API_KEY")) {
+    $val = Get-ConfigValue -DotEnv $dotEnv -Name $secretKey
+    if (-not [string]::IsNullOrWhiteSpace($val)) {
+        $mailSecretData[$secretKey] = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($val))
+    }
+}
+if ($mailSecretData.Count -gt 0) {
+    Write-Host "Syncing configured email secret keys ($($mailSecretData.Keys -join ', ')) into helium-backend-secrets..." -ForegroundColor Cyan
+    $patchFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $patchJson = @{ data = $mailSecretData } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($patchFile, $patchJson, (New-Object System.Text.UTF8Encoding $false))
+        Invoke-Kubectl -n $Namespace patch secret helium-backend-secrets --type=merge --patch-file $patchFile | Out-Null
+    } finally {
+        Remove-Item -Path $patchFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $overlayPath = Join-Path $repoRoot "infra\aws\k8s"
 
 Write-Host "Applying lean AWS Kubernetes manifests from $overlayPath..." -ForegroundColor Cyan

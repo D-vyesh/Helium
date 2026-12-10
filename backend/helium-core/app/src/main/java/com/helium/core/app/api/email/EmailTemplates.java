@@ -141,6 +141,21 @@ public class EmailTemplates {
         );
     }
 
+    public String governanceNotificationHtml(String displayName, String requestType, String requestId) {
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head><meta charset="UTF-8"><title>HELIUM Governance Action Required</title></head>
+            <body style="margin:0;padding:0;background-color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
+              <div style="max-width:600px;margin:40px auto;background:#1e293b;border-radius:12px;padding:32px;border:1px solid #334155;color:#94a3b8;font-size:15px;line-height:1.6">
+                <p style="margin:0 0 16px;color:#f1f5f9">Hello %s,</p>
+                <p style="margin:0">A new governance request of type <strong style="color:#f1f5f9">%s</strong> (ID: <code style="color:#06b6d4">%s</code>) requires your approval.</p>
+              </div>
+            </body>
+            </html>
+            """.formatted(escapeHtml(displayName), escapeHtml(requestType), escapeHtml(requestId));
+    }
+
     private String baseTemplate(String title, String bodyContent, String ctaText, String ctaUrl, String footer) {
         return """
             <!DOCTYPE html>

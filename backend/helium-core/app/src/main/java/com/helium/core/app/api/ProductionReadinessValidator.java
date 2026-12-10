@@ -98,6 +98,7 @@ public class ProductionReadinessValidator implements ApplicationRunner {
         requireEnabled("HELIUM_WALLET_STUCK_MONITOR_ENABLED", violations);
         requireEnabled("HELIUM_EMAIL_ENABLED", violations);
         requireNonLocalUrl("HELIUM_EMAIL_BASE_URL", violations);
+        validateEmailTransportReadiness(violations);
         requireConfigured("HELIUM_BTC_RPC_NODES", violations);
         requireConfigured("HELIUM_ETH_RPC_NODES", violations);
         requireConfigured("HELIUM_SOL_RPC_NODES", violations);
@@ -170,6 +171,55 @@ public class ProductionReadinessValidator implements ApplicationRunner {
                 }
             }
         }
+    }
+
+    private void validateEmailTransportReadiness(Map<String, String> violations) {
+        if (!environment.getProperty("HELIUM_EMAIL_ENABLED", Boolean.class, false)) {
+            return;
+        }
+        String provider = environment.getProperty("helium.email.provider",
+            environment.getProperty("HELIUM_EMAIL_PROVIDER", "auto")).trim().toLowerCase();
+        String resendKey = firstNonBlank(
+            environment.getProperty("helium.email.resend.api-key"),
+            environment.getProperty("HELIUM_EMAIL_RESEND_API_KEY"),
+            environment.getProperty("RESEND_API_KEY")
+        );
+        String smtpHost = firstNonBlank(
+            environment.getProperty("spring.mail.host"),
+            environment.getProperty("HELIUM_SMTP_HOST")
+        );
+
+        switch (provider) {
+            case "disabled" -> violations.put("HELIUM_EMAIL_PROVIDER", "cannot be 'disabled' when HELIUM_EMAIL_ENABLED=true");
+            case "resend" -> {
+                if (resendKey.isBlank()) {
+                    violations.put("HELIUM_EMAIL_RESEND_API_KEY", "must be set when HELIUM_EMAIL_PROVIDER=resend");
+                }
+            }
+            case "smtp" -> {
+                if (smtpHost.isBlank()) {
+                    violations.put("HELIUM_SMTP_HOST", "must be set when HELIUM_EMAIL_PROVIDER=smtp");
+                }
+            }
+            case "auto" -> {
+                if (resendKey.isBlank() && smtpHost.isBlank()) {
+                    violations.put(
+                        "HELIUM_EMAIL_PROVIDER",
+                        "requires HELIUM_SMTP_HOST or HELIUM_EMAIL_RESEND_API_KEY when HELIUM_EMAIL_ENABLED=true"
+                    );
+                }
+            }
+            default -> violations.put("HELIUM_EMAIL_PROVIDER", "must be one of auto, smtp, resend, disabled");
+        }
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        for (String candidate : candidates) {
+            if (candidate != null && !candidate.isBlank()) {
+                return candidate;
+            }
+        }
+        return "";
     }
 
     private void requireMinInt(String property, int minimum, Map<String, String> violations) {

@@ -13,6 +13,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +29,7 @@ public class EmailVerificationService implements EmailVerificationPort {
     private final SecurityAuditService auditService;
     private final EmailService emailService;
     private final Clock clock;
+    private final String defaultBaseUrl;
 
     public EmailVerificationService(
         UserAccountRepository userAccountRepository,
@@ -37,6 +40,29 @@ public class EmailVerificationService implements EmailVerificationPort {
         EmailService emailService,
         Clock clock
     ) {
+        this(
+            userAccountRepository,
+            tokenRepository,
+            credentialRepository,
+            tokenCodec,
+            auditService,
+            emailService,
+            clock,
+            "http://localhost:3000"
+        );
+    }
+
+    @Autowired
+    public EmailVerificationService(
+        UserAccountRepository userAccountRepository,
+        EmailVerificationTokenRepository tokenRepository,
+        CredentialRepository credentialRepository,
+        TokenCodec tokenCodec,
+        SecurityAuditService auditService,
+        EmailService emailService,
+        Clock clock,
+        @Value("${helium.email.base-url:http://localhost:3000}") String defaultBaseUrl
+    ) {
         this.userAccountRepository = userAccountRepository;
         this.tokenRepository = tokenRepository;
         this.credentialRepository = credentialRepository;
@@ -44,12 +70,15 @@ public class EmailVerificationService implements EmailVerificationPort {
         this.auditService = auditService;
         this.emailService = emailService;
         this.clock = clock;
+        this.defaultBaseUrl = (defaultBaseUrl == null || defaultBaseUrl.isBlank())
+            ? "http://localhost:3000"
+            : defaultBaseUrl.trim().replaceAll("/+$", "");
     }
 
     @Override
     @Transactional
     public void issue(UUID userId, SecurityContextData securityContext) {
-        issue(userId, "http://localhost:3000", securityContext);
+        issue(userId, defaultBaseUrl, securityContext);
     }
 
     @Override
