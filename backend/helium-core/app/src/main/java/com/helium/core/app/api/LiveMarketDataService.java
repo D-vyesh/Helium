@@ -14,6 +14,8 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PreDestroy;
+import jakarta.websocket.ContainerProvider;
+import jakarta.websocket.WebSocketContainer;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.http.HttpClient;
@@ -62,6 +64,7 @@ public class LiveMarketDataService {
     private final MarketDataWebSocketHandler webSocketHandler;
     private final ObjectMapper objectMapper;
     private final RestClient restClient;
+    private final StandardWebSocketClient webSocketClient;
     private final ScheduledExecutorService reconnectExecutor;
     private final ExecutorService refreshExecutor;
     private final Counter reconnectCounter;
@@ -94,6 +97,7 @@ public class LiveMarketDataService {
         this.webSocketHandler = webSocketHandler;
         this.objectMapper = objectMapper;
         this.restClient = restClientBuilder.requestFactory(requestFactory()).baseUrl(properties.restBaseUrl()).build();
+        this.webSocketClient = createWebSocketClient();
         this.reconnectExecutor = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("binance-market-stream-", 0).factory());
         this.refreshExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.reconnectCounter = Counter.builder("helium_market_ws_reconnects_total").register(meterRegistry);
@@ -101,6 +105,13 @@ public class LiveMarketDataService {
         this.snapshotRebuildCounter = Counter.builder("helium_market_snapshot_rebuilds_total").register(meterRegistry);
         this.restRefreshTimer = Timer.builder("helium_market_rest_refresh_seconds").register(meterRegistry);
         this.streamMessageTimer = Timer.builder("helium_market_stream_message_seconds").register(meterRegistry);
+    }
+
+    private static StandardWebSocketClient createWebSocketClient() {
+        WebSocketContainer container = ContainerProvider.getWebSocketContainer();
+        container.setDefaultMaxTextMessageBufferSize(1024 * 1024);
+        container.setDefaultMaxBinaryMessageBufferSize(1024 * 1024);
+        return new StandardWebSocketClient(container);
     }
 
     private JdkClientHttpRequestFactory requestFactory() {
@@ -440,7 +451,7 @@ public class LiveMarketDataService {
             .reduce((left, right) -> left + "/" + right)
             .orElse("");
         String uri = properties.websocketBaseUrl() + "/stream?streams=" + streams;
-        new StandardWebSocketClient().execute(new BinanceStreamHandler(), uri).whenComplete((session, exception) -> {
+        webSocketClient.execute(new BinanceStreamHandler(), uri).whenComplete((session, exception) -> {
             if (exception != null) {
                 connected.set(false);
                 log.warn("Unable to connect Binance market stream", exception);
@@ -833,6 +844,7 @@ public class LiveMarketDataService {
         public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
             connected.set(false);
             publishStatus();
+            log.warn("Binance market stream closed: code={} reason={}", status.getCode(), status.getReason());
             scheduleReconnect();
         }
 

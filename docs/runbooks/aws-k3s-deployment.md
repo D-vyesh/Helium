@@ -1,25 +1,25 @@
-# AWS + Kubernetes (`k3s`) Lean Deployment Runbook (`ap-south-1`)
+# AWS + Kubernetes (`k3s`) Lean Deployment Runbook (`ap-southeast-2`)
 
-This runbook deploys the HELIUM backend (`backend/helium-core`), PostgreSQL 16, and Redis 7 on lightweight CNCF-certified Kubernetes (`k3s`) in **AWS `ap-south-1` (Mumbai)** with minimum latency and minimal AWS credit burn.
+This runbook deploys the HELIUM backend (`backend/helium-core`), PostgreSQL 16, and Redis 7 on lightweight CNCF-certified Kubernetes (`k3s`) in **AWS `ap-southeast-2` (Sydney)** with minimum latency and minimal AWS credit burn.
 
 ## Cost Estimate (Under \$100 Free Credits)
 
 | Resource | Specification | Monthly Cost (approx.) |
 |---|---|---|
-| EC2 (`t4g.medium`) | 2 vCPU ARM64 Graviton2, 4 GiB RAM | ~\$24.50/mo |
-| EBS (`gp3`) | 25 GiB encrypted root + PVCs | ~\$2.00/mo |
+| EC2 (`m7i-flex.large`) | 2 vCPU `x86_64`, 8 GiB RAM (Free-Tier eligible) | Free Tier / ~\$0–\$30/mo |
+| EBS (`gp3`) | 25 GiB encrypted root + PVCs | ~\$2.40/mo |
 | Elastic IP | Attached to running EC2 instance | \$0.00/mo |
 | S3 Backups + Cloudflare DNS/TLS | Daily `pg_dump`, edge HTTP/3 + WSS | <\$0.50/mo |
-| **Total** | **Zero EKS (\$73) / NAT (\$32) / ALB (\$18) fees** | **~\$27/mo (~3.5+ months on \$100)** |
+| **Total** | **Zero EKS (\$73) / NAT (\$32) / ALB (\$18) fees** | **~\$33/mo (~3 months on \$100)** |
 
 ## Prerequisites
 
-1. **AWS CLI** (`winget install Amazon.AWSCLI`) configured via `aws configure` (`ap-south-1`).
+1. **AWS CLI** (`winget install Amazon.AWSCLI`) configured via `aws configure` (`ap-southeast-2`).
 2. **Terraform** (`winget install HashiCorp.Terraform`).
 3. **Cloudflare Free DNS** managing `divyesh.site` (for `api.divyesh.site` -> Elastic IP).
 4. Push `main` so [cd.yml](file:///d:/Helium/.github/workflows/cd.yml) builds the `linux/arm64` image at `ghcr.io/d-vyesh/helium-backend:latest` (ensure the GHCR package is public or add an `imagePullSecret`).
 
-## 1. Provision AWS Infrastructure (`ap-south-1`)
+## 1. Provision AWS Infrastructure (`ap-southeast-2`)
 
 Find your public IP (`(Invoke-RestMethod https://checkip.amazonaws.com).Trim() + "/32"`) if you want SSH/kubectl access, or leave `admin_cidr` empty and connect via AWS SSM.
 
@@ -37,7 +37,7 @@ Fetch your cluster kubeconfig (replace `<ELASTIC_IP>` with Terraform's `elastic_
 
 ```powershell
 # Using AWS SSM Session Manager (no SSH key needed):
-aws ssm start-session --region ap-south-1 --target <INSTANCE_ID>
+aws ssm start-session --region ap-southeast-2 --target <INSTANCE_ID>
 # Inside session: sudo cat /etc/rancher/k3s/k3s.yaml
 # Save locally as d:\Helium\.kube-aws.yaml and replace 127.0.0.1 with <ELASTIC_IP>
 ```

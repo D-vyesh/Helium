@@ -20,10 +20,10 @@ spec:
           resources:
             requests:
               cpu: 400m
-              memory: 768Mi
+              memory: 1280Mi
             limits:
               cpu: "1500m"
-              memory: 1400Mi
+              memory: 1792Mi
           startupProbe:
             httpGet:
               path: /actuator/health/liveness

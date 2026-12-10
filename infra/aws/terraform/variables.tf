@@ -1,7 +1,7 @@
 variable "aws_region" {
-  description = "AWS region for low-latency India access and Binance reachability"
+  description = "AWS region permitted by org SCP with low-latency Binance reachability (Sydney)"
   type        = string
-  default     = "ap-south-1"
+  default     = "ap-southeast-2"
 }
 
 variable "project_name" {
@@ -17,9 +17,9 @@ variable "environment" {
 }
 
 variable "instance_type" {
-  description = "ARM64 Graviton2 EC2 instance type (t4g.medium = 2 vCPU / 4 GiB ~$24.50/mo in ap-south-1)"
+  description = "Free-tier-eligible EC2 instance type in ap-southeast-2 (m7i-flex.large = 2 vCPU / 8 GiB RAM x86_64)"
   type        = string
-  default     = "t4g.medium"
+  default     = "m7i-flex.large"
 }
 
 variable "root_volume_gb" {

@@ -28,7 +28,7 @@ if ! command -v aws >/dev/null 2>&1; then
   rm -rf /tmp/aws /tmp/awscliv2.zip
 fi
 
-# 3. Verify Binance API connectivity from this AWS region (ap-south-1)
+# 3. Verify Binance API connectivity from this AWS region (ap-southeast-2)
 BINANCE_STATUS=$(curl -sS -o /dev/null -w "%%{http_code}" --max-time 8 "https://api.binance.com/api/v3/ping" || echo "ERR")
 echo "Binance REST ping HTTP status: $BINANCE_STATUS"
 
