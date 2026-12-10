@@ -7,6 +7,7 @@ import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -14,6 +15,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 
@@ -37,7 +39,7 @@ public class ApiConfiguration {
     }
 
     @Bean
-    CorsFilter corsFilter(
+    CorsConfigurationSource corsConfigurationSource(
         @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://helium.divyesh.site,https://*.vercel.app,https://*.onrender.com}") String originPatterns
     ) {
         CorsConfiguration configuration = new CorsConfiguration();
@@ -52,10 +54,17 @@ public class ApiConfiguration {
             "X-Correlation-ID", "X-RateLimit-Remaining", "X-RateLimit-Reset"
         ));
         configuration.setAllowCredentials(true);
+        configuration.setMaxAge(3600L);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", configuration);
         source.registerCorsConfiguration("/ws/**", configuration);
-        return new CorsFilter(source);
+        return source;
+    }
+
+    CorsFilter corsFilter(
+        @org.springframework.beans.factory.annotation.Value("${helium.cors.allowed-origin-patterns:http://localhost:*,https://*.helium.exchange,https://helium.divyesh.site,https://*.vercel.app,https://*.onrender.com}") String originPatterns
+    ) {
+        return new CorsFilter(corsConfigurationSource(originPatterns));
     }
 
     @Bean
@@ -70,6 +79,7 @@ public class ApiConfiguration {
             .cors(Customizer.withDefaults())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(authorize -> authorize
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 // Public endpoints
                 .requestMatchers("/health").permitAll()
                 // Only health (Render health check) and info are public; metrics need an admin.

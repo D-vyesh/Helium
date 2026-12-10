@@ -37,9 +37,11 @@ class CorsOriginDefaultsTest {
     void codeFallbacksMatchTheApplicationYmlDefault() throws Exception {
         String expected = applicationYmlDefault();
         Parameter rest = ApiConfiguration.class.getDeclaredMethod("corsFilter", String.class).getParameters()[0];
+        Parameter corsSource = ApiConfiguration.class.getDeclaredMethod("corsConfigurationSource", String.class).getParameters()[0];
         Parameter webSocket = WebSocketConfiguration.class.getDeclaredConstructors()[0].getParameters()[3];
 
         assertThat(annotationDefault(rest)).isEqualTo(expected);
+        assertThat(annotationDefault(corsSource)).isEqualTo(expected);
         assertThat(annotationDefault(webSocket)).isEqualTo(expected);
     }
 
