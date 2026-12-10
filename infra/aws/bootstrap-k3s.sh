@@ -35,6 +35,33 @@ echo "Binance REST ping HTTP status: $BINANCE_STATUS"
 # 4. Install lightweight CNCF Kubernetes (k3s) with built-in Traefik & local-path storage
 curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --write-kubeconfig-mode=644 --kubelet-arg=eviction-hard=memory.available<150Mi" sh -
 
+# Configure Traefik persistent Let's Encrypt ACME HTTP-01 solver
+mkdir -p /var/lib/rancher/k3s/server/manifests
+cat <<'EOF' > /var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      fsGroupChangePolicy: "OnRootMismatch"
+    persistence:
+      enabled: true
+      size: 128Mi
+      path: /data
+    additionalArguments:
+      - "--certificatesresolvers.letsencrypt.acme.email=divyeshv.work@gmail.com"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/data/acme.json"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+EOF
+
 # Wait for k3s node Ready
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 for i in $(seq 1 40); do

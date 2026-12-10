@@ -4,6 +4,7 @@ kind: Kustomization
 resources:
   - ../../kubernetes
   - backup-cronjob.yaml
+  - ingress-http.yaml
 
 patches:
   - path: configmap-patch.yaml

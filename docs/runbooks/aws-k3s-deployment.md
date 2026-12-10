@@ -61,16 +61,11 @@ Confirm you see:
 - `Connected Binance market stream for [BTCUSDT, ETHUSDT, SOLUSDT]`
 - `Started HeliumCoreApplication`
 
-## 3. Configure Cloudflare DNS/TLS & Vercel Frontend
+## 3. Configure DNS (Namecheap) & Let's Encrypt TLS + Vercel Frontend
 
-1. In **Cloudflare DNS** for `divyesh.site`:
-   - Add an **A** record: Name `api` (`api.divyesh.site`), IPv4 `<ELASTIC_IP>`, Proxy status **Proxied** (orange cloud).
-   - Under **SSL/TLS → Overview**: choose **Flexible** for immediate HTTP-to-origin edge TLS, or **Full (Strict)** after creating a free 15-year Cloudflare Origin CA certificate and attaching it as a K8s `tls` secret on `helium-ingress`.
-   - Under **Network**: verify **WebSockets** and **HTTP/3 (with QUIC)** are enabled.
-2. Lock down ports 80/443 strictly to Cloudflare IPs:
-   ```powershell
-   terraform apply -var="restrict_http_to_cloudflare=true" ...
-   ```
+1. In **Namecheap → Domain List → `divyesh.site` → Advanced DNS**:
+   - Add an **A** record: Host `api` (`api.divyesh.site`), Value `<ELASTIC_IP>`, TTL `Automatic`.
+2. Traefik on `k3s` automatically obtains and renews a free **Let's Encrypt** TLS certificate for `api.divyesh.site` over ports `80`/`443` via `traefik-config.yaml` and `infra/aws/k8s/ingress-patch.yaml`.
 3. In **Vercel** (project serving `https://helium.divyesh.site`):
    - `NEXT_PUBLIC_HELIUM_API_BASE_URL=https://api.divyesh.site`
    - `NEXT_PUBLIC_HELIUM_WS_BASE_URL=wss://api.divyesh.site`
