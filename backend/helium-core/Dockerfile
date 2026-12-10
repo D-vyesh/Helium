@@ -1,4 +1,4 @@
-FROM gradle:8.5-jdk21-alpine AS build
+FROM --platform=$BUILDPLATFORM gradle:8.5-jdk21-alpine AS build
 WORKDIR /workspace
 COPY backend/helium-core/ .
 RUN gradle --no-daemon :app:bootJar

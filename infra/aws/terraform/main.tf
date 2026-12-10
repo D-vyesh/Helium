@@ -44,8 +44,8 @@ locals {
     "172.64.0.0/13",
     "131.0.72.0/22",
   ]
-  is_arm64 = length(regexall("^(t4g|c6g|c7g|m6g|m7g|r6g|r7g|a1)\\.", var.instance_type)) > 0
-  ami_arch = local.is_arm64 ? "arm64" : "amd64"
+  is_arm64   = length(regexall("^(t4g|c6g|c7g|m6g|m7g|r6g|r7g|a1)\\.", var.instance_type)) > 0
+  ami_arch   = local.is_arm64 ? "arm64" : "amd64"
   http_cidrs = var.restrict_http_to_cloudflare ? local.cloudflare_ipv4_cidrs : ["0.0.0.0/0"]
 }
 
@@ -200,6 +200,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "backups" {
   rule {
     id     = "expire-old-backups"
     status = "Enabled"
+
+    filter {}
 
     expiration {
       days = 14

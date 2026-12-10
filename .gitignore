@@ -41,3 +41,11 @@ playwright-report/
 
 # Compressed build caches
 *.gz
+
+# Terraform & Kubernetes local credentials/state
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+kubeconfig*.yaml
+.kube-*.yaml
