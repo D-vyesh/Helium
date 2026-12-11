@@ -1,8 +1,9 @@
 package com.helium.core.app.api.email;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -38,21 +39,22 @@ class RoutingEmailServiceTest {
 
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
         RoutingEmailService routing = new RoutingEmailService(
-            new EmailProperties("no.reply.capitalup@gmail.com", "HELIUM Exchange", "https://helium.divyesh.site/", true, "auto", null),
+            new EmailProperties("no.reply.capitalup@gmail.com", "Helium", "https://helium.divyesh.site/", true, "auto", null),
             new EmailTemplates(),
             resend,
             smtp,
             providerOf(meters)
         );
 
-        routing.sendVerificationEmail("user@example.com", "Alice", "https://helium.divyesh.site/email-verification?token=tok");
+        routing.sendVerificationEmail("user@example.com", "Alice", "https://helium.divyesh.site/email-verification?token=tok_12345");
 
         verify(smtp).send(
             eq("user@example.com"),
-            eq("Verify your HELIUM account"),
-            contains("https://helium.divyesh.site/email-verification?token=tok")
+            eq("Verify your Helium email"),
+            argThat(content -> content.plainText().contains("tok_12345")
+                && content.html().contains("https://helium.divyesh.site/email-verification?token=tok_12345"))
         );
-        verify(resend, never()).send(anyString(), anyString(), anyString());
+        verify(resend, never()).send(anyString(), anyString(), any());
         assertThat(meters.counter("helium_email_delivery_total", "provider", "smtp", "outcome", "sent").count()).isEqualTo(1.0);
     }
 
@@ -67,7 +69,7 @@ class RoutingEmailServiceTest {
         when(smtp.isConfigured()).thenReturn(true);
 
         RoutingEmailService routing = new RoutingEmailService(
-            new EmailProperties("no.reply.capitalup@gmail.com", "HELIUM Exchange", "https://helium.divyesh.site", true, "smtp", new EmailProperties.Resend("re_key", null)),
+            new EmailProperties("no.reply.capitalup@gmail.com", "Helium", "https://helium.divyesh.site", true, "smtp", new EmailProperties.Resend("re_key", null)),
             new EmailTemplates(),
             resend,
             smtp,
@@ -76,8 +78,12 @@ class RoutingEmailServiceTest {
 
         routing.sendPasswordResetEmail("user@example.com", "Alice", "https://helium.divyesh.site/reset?token=r1");
 
-        verify(smtp).send(eq("user@example.com"), eq("Reset your HELIUM password"), contains("https://helium.divyesh.site/reset?token=r1"));
-        verify(resend, never()).send(anyString(), anyString(), anyString());
+        verify(smtp).send(
+            eq("user@example.com"),
+            eq("Reset your Helium password"),
+            argThat(content -> content.plainText().contains("r1") && content.html().contains("https://helium.divyesh.site/reset?token=r1"))
+        );
+        verify(resend, never()).send(anyString(), anyString(), any());
     }
 
     @Test
@@ -87,7 +93,7 @@ class RoutingEmailServiceTest {
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
         RoutingEmailService routing = new RoutingEmailService(
-            new EmailProperties("no.reply.capitalup@gmail.com", "HELIUM Exchange", "https://helium.divyesh.site", false, "smtp", null),
+            new EmailProperties("no.reply.capitalup@gmail.com", "Helium", "https://helium.divyesh.site", false, "smtp", null),
             new EmailTemplates(),
             resend,
             smtp,
@@ -96,8 +102,8 @@ class RoutingEmailServiceTest {
 
         routing.sendVerificationEmail("user@example.com", "Alice", "https://helium.divyesh.site/email-verification?token=tok");
 
-        verify(smtp, never()).send(anyString(), anyString(), anyString());
-        verify(resend, never()).send(anyString(), anyString(), anyString());
+        verify(smtp, never()).send(anyString(), anyString(), any());
+        verify(resend, never()).send(anyString(), anyString(), any());
         assertThat(meters.counter("helium_email_delivery_total", "provider", "disabled", "outcome", "skipped").count()).isEqualTo(1.0);
     }
 
@@ -113,7 +119,7 @@ class RoutingEmailServiceTest {
 
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
         RoutingEmailService misconfigured = new RoutingEmailService(
-            new EmailProperties("no.reply.capitalup@gmail.com", "HELIUM Exchange", "https://helium.divyesh.site", true, "auto", null),
+            new EmailProperties("no.reply.capitalup@gmail.com", "Helium", "https://helium.divyesh.site", true, "auto", null),
             new EmailTemplates(),
             resend,
             smtp,
@@ -123,7 +129,7 @@ class RoutingEmailServiceTest {
         assertThat(meters.counter("helium_email_delivery_total", "provider", "auto", "outcome", "misconfigured").count()).isEqualTo(1.0);
 
         when(smtp.isConfigured()).thenReturn(true);
-        doThrow(new IllegalStateException("SMTP 535 auth failed")).when(smtp).send(anyString(), anyString(), anyString());
+        doThrow(new IllegalStateException("SMTP 535 auth failed")).when(smtp).send(anyString(), anyString(), any());
         misconfigured.sendGovernanceNotificationEmail("admin@example.com", "Admin", "WITHDRAWAL", "req-1");
         assertThat(meters.counter("helium_email_delivery_total", "provider", "smtp", "outcome", "failed").count()).isEqualTo(1.0);
     }
@@ -136,16 +142,18 @@ class RoutingEmailServiceTest {
                 "helium.email.enabled=true",
                 "helium.email.provider=SMTP",
                 "helium.email.from-address=no.reply.capitalup@gmail.com",
-                "helium.email.from-name=HELIUM Exchange",
                 "helium.email.base-url=https://helium.divyesh.site/",
+                "helium.email.include-external-links=false",
                 "helium.email.resend.api-key=re_123"
             )
             .run(context -> {
                 EmailProperties bound = context.getBean(EmailProperties.class);
                 assertThat(bound.enabled()).isTrue();
                 assertThat(bound.provider()).isEqualTo("smtp");
+                assertThat(bound.fromName()).isEqualTo("Helium");
                 assertThat(bound.fromAddress()).isEqualTo("no.reply.capitalup@gmail.com");
                 assertThat(bound.baseUrl()).isEqualTo("https://helium.divyesh.site");
+                assertThat(bound.linksEnabled()).isFalse();
                 assertThat(bound.resend().apiKey()).isEqualTo("re_123");
             });
     }

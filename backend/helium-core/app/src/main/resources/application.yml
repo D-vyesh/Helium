@@ -27,6 +27,7 @@ spring:
       mail:
         smtp:
           auth: ${HELIUM_SMTP_AUTH:true}
+          localhost: ${HELIUM_SMTP_LOCALHOST:helium.divyesh.site}
           starttls:
             enable: ${HELIUM_SMTP_STARTTLS:true}
           connectiontimeout: 5000
@@ -78,8 +79,9 @@ helium:
     enabled: ${HELIUM_EMAIL_ENABLED:true}
     provider: ${HELIUM_EMAIL_PROVIDER:auto}
     from-address: ${HELIUM_EMAIL_FROM:}
-    from-name: ${HELIUM_EMAIL_FROM_NAME:HELIUM Exchange}
+    from-name: ${HELIUM_EMAIL_FROM_NAME:Helium}
     base-url: ${HELIUM_EMAIL_BASE_URL:http://localhost:3000}
+    include-external-links: ${HELIUM_EMAIL_INCLUDE_EXTERNAL_LINKS:true}
     resend:
       api-key: ${HELIUM_EMAIL_RESEND_API_KEY:${RESEND_API_KEY:}}
       base-url: ${HELIUM_EMAIL_RESEND_BASE_URL:https://api.resend.com}

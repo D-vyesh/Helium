@@ -11,5 +11,5 @@ interface EmailTransport {
 
     String describeFrom();
 
-    void send(String to, String subject, String htmlBody);
+    void send(String to, String subject, EmailTemplates.RenderedEmail content);
 }

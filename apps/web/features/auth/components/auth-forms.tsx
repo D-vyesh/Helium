@@ -102,7 +102,18 @@ export function LoginForm() {
         >
           <PasswordInput aria-invalid={Boolean(errors.password)} autoComplete="current-password" {...form.register("password")} />
         </Field>
-        {login.isError ? <Notice tone="danger">{errorMessage(login.error)}</Notice> : null}
+        {login.isError ? (
+          <Notice tone="danger">
+            <span>{errorMessage(login.error)}</span>
+            {/verif/i.test(errorMessage(login.error)) ? (
+              <span className="mt-1 block">
+                <Link className="underline hover:text-pearl" href="/email-verification">
+                  Verify your email or request a new code →
+                </Link>
+              </span>
+            ) : null}
+          </Notice>
+        ) : null}
         <Button className="w-full" disabled={login.isPending} size="lg" type="submit">
           {login.isPending ? "Logging in…" : "Log in"}
         </Button>
@@ -194,18 +205,34 @@ export function TotpChallengeForm({
 export function SignupForm() {
   const [submittedEmail, setSubmittedEmail] = useState<string | null>(null);
   const form = useForm<SignupValues>({ resolver: zodResolver(signupSchema), defaultValues: { email: "", password: "", confirmPassword: "" } });
+  const codeForm = useForm<EmailVerificationValues>({ resolver: zodResolver(emailVerificationSchema), defaultValues: { token: "" } });
   const signup = useMutation({ mutationFn: heliumApi.signup, onSuccess: (_data, values) => setSubmittedEmail(values.email) });
+  const verify = useMutation({ mutationFn: (values: EmailVerificationValues) => heliumApi.verifyEmail(values.token) });
   const resend = useMutation({
     mutationFn: (email: string) => heliumApi.resendVerification(email),
     onSuccess: () => toast("Verification email sent again", "success")
   });
 
   if (submittedEmail) {
+    if (verify.isSuccess) {
+      return (
+        <AuthPanel
+          description="Your email address is confirmed and your account is active."
+          icon={<Check aria-hidden className="h-5 w-5" />}
+          title="Email verified"
+        >
+          <ButtonLink className="w-full" href="/login" size="lg">
+            Log in
+          </ButtonLink>
+        </AuthPanel>
+      );
+    }
+
     return (
       <AuthPanel
         description={
           <>
-            We sent a verification link to <span className="font-medium text-pearl">{submittedEmail}</span>. Open it to activate your account.
+            We sent a verification code and link to <span className="font-medium text-pearl">{submittedEmail}</span>. Paste the code below or open the link in that email.
           </>
         }
         footer={
@@ -219,12 +246,33 @@ export function SignupForm() {
         icon={<MailCheck aria-hidden className="h-5 w-5" />}
         title="Check your email"
       >
-        <div className="space-y-3">
-          <p className="text-sm text-mist">The link can take a minute to arrive. Check your spam folder if you don&apos;t see it.</p>
-          {resend.isError ? <Notice tone="danger">{errorMessage(resend.error)}</Notice> : null}
-          <Button disabled={resend.isPending} onClick={() => resend.mutate(submittedEmail)} variant="secondary">
-            {resend.isPending ? "Sending…" : "Send the link again"}
-          </Button>
+        <div className="space-y-5">
+          <form className="space-y-4" noValidate onSubmit={codeForm.handleSubmit((values) => verify.mutate(values))}>
+            <Field
+              error={codeForm.formState.errors.token?.message ? "Enter the full code from the email." : undefined}
+              label="Verification code"
+            >
+              <Input
+                aria-invalid={Boolean(codeForm.formState.errors.token)}
+                autoComplete="off"
+                className="font-mono"
+                placeholder="Paste code from email"
+                {...codeForm.register("token")}
+              />
+            </Field>
+            {verify.isError ? <Notice tone="danger">{errorMessage(verify.error)}</Notice> : null}
+            <Button className="w-full" disabled={verify.isPending} size="lg" type="submit">
+              {verify.isPending ? "Verifying…" : "Verify email"}
+            </Button>
+          </form>
+
+          <div className="space-y-3 border-t border-border/70 pt-4">
+            <p className="text-sm text-mist">The email can take a minute to arrive. Check your spam folder if you don&apos;t see it.</p>
+            {resend.isError ? <Notice tone="danger">{errorMessage(resend.error)}</Notice> : null}
+            <Button disabled={resend.isPending} onClick={() => resend.mutate(submittedEmail)} variant="secondary">
+              {resend.isPending ? "Sending…" : "Send the link again"}
+            </Button>
+          </div>
         </div>
       </AuthPanel>
     );
@@ -235,12 +283,20 @@ export function SignupForm() {
     <AuthPanel
       description="Trade spot crypto pairs against USDT."
       footer={
-        <p>
-          Already have an account?{" "}
-          <Link className={linkClass} href="/login">
-            Log in
-          </Link>
-        </p>
+        <div className="space-y-1">
+          <p>
+            Already have an account?{" "}
+            <Link className={linkClass} href="/login">
+              Log in
+            </Link>
+          </p>
+          <p>
+            Waiting to verify?{" "}
+            <Link className={linkClass} href="/email-verification">
+              Enter verification code
+            </Link>
+          </p>
+        </div>
       }
       title="Create your account"
     >

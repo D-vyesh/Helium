@@ -46,8 +46,8 @@ public class RoutingEmailService implements EmailService {
     public void sendVerificationEmail(String toEmail, String displayName, String verificationUrl) {
         dispatch(
             toEmail,
-            "Verify your HELIUM account",
-            () -> templates.verificationHtml(displayName, verificationUrl),
+            "Verify your Helium email",
+            () -> templates.verificationEmail(displayName, verificationUrl, props.linksEnabled()),
             "Verification email url=" + verificationUrl
         );
     }
@@ -57,8 +57,8 @@ public class RoutingEmailService implements EmailService {
     public void sendPasswordResetEmail(String toEmail, String displayName, String resetUrl) {
         dispatch(
             toEmail,
-            "Reset your HELIUM password",
-            () -> templates.passwordResetHtml(displayName, resetUrl),
+            "Reset your Helium password",
+            () -> templates.passwordResetEmail(displayName, resetUrl, props.linksEnabled()),
             "Password reset email url=" + resetUrl
         );
     }
@@ -68,8 +68,8 @@ public class RoutingEmailService implements EmailService {
     public void sendWelcomeEmail(String toEmail, String displayName) {
         dispatch(
             toEmail,
-            "Welcome to HELIUM",
-            () -> templates.welcomeHtml(displayName),
+            "Welcome to Helium",
+            () -> templates.welcomeEmail(displayName),
             "Welcome email"
         );
     }
@@ -79,8 +79,8 @@ public class RoutingEmailService implements EmailService {
     public void sendSecurityAlertEmail(String toEmail, String displayName, String eventDescription, String ipAddress) {
         dispatch(
             toEmail,
-            "HELIUM Security Alert",
-            () -> templates.securityAlertHtml(displayName, eventDescription, ipAddress),
+            "Helium account security notice",
+            () -> templates.securityAlertEmail(displayName, eventDescription, ipAddress),
             "Security alert event=" + eventDescription
         );
     }
@@ -97,8 +97,15 @@ public class RoutingEmailService implements EmailService {
     ) {
         dispatch(
             toEmail,
-            "Confirm your HELIUM withdrawal",
-            () -> templates.withdrawalConfirmationHtml(displayName, confirmationUrl, assetCode, amount, destinationAddress),
+            "Confirm your Helium withdrawal",
+            () -> templates.withdrawalConfirmationEmail(
+                displayName,
+                confirmationUrl,
+                assetCode,
+                amount,
+                destinationAddress,
+                props.linksEnabled()
+            ),
             "Withdrawal confirmation email asset=" + assetCode
         );
     }
@@ -108,8 +115,8 @@ public class RoutingEmailService implements EmailService {
     public void sendGovernanceNotificationEmail(String toEmail, String displayName, String requestType, String requestId) {
         dispatch(
             toEmail,
-            "HELIUM Governance Action Required: " + requestType,
-            () -> templates.governanceNotificationHtml(displayName, requestType, requestId),
+            "Helium governance review: " + requestType,
+            () -> templates.governanceNotificationEmail(displayName, requestType, requestId),
             "Governance notification requestType=" + requestType + " requestId=" + requestId
         );
     }
@@ -139,7 +146,12 @@ public class RoutingEmailService implements EmailService {
         };
     }
 
-    private void dispatch(String toEmail, String subject, Supplier<String> htmlSupplier, String disabledSummary) {
+    private void dispatch(
+        String toEmail,
+        String subject,
+        Supplier<EmailTemplates.RenderedEmail> contentSupplier,
+        String disabledSummary
+    ) {
         if (!props.enabled() || "disabled".equals(props.provider())) {
             log.info("[EMAIL-DISABLED] {} to={}", disabledSummary, toEmail);
             recordOutcome("disabled", "skipped");
@@ -168,8 +180,14 @@ public class RoutingEmailService implements EmailService {
         }
 
         try {
-            transport.send(toEmail, subject, htmlSupplier.get());
-            log.info("Email sent via provider={} to={} subject={}", transport.providerName(), toEmail, subject);
+            transport.send(toEmail, subject, contentSupplier.get());
+            log.info(
+                "Email sent via provider={} to={} subject={} externalLinks={}",
+                transport.providerName(),
+                toEmail,
+                subject,
+                props.linksEnabled()
+            );
             recordOutcome(transport.providerName(), "sent");
         } catch (Exception ex) {
             log.error(
@@ -228,10 +246,11 @@ public class RoutingEmailService implements EmailService {
                 return;
             }
             log.info(
-                "Email delivery initialized: provider={}, from={}, baseUrl={}",
+                "Email delivery initialized: provider={}, from={}, baseUrl={}, externalLinks={}",
                 transport.providerName(),
                 transport.describeFrom(),
-                props.baseUrl()
+                props.baseUrl(),
+                props.linksEnabled()
             );
         }
     }

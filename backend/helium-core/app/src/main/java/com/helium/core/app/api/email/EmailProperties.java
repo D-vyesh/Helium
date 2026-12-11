@@ -11,7 +11,8 @@ public record EmailProperties(
     String baseUrl,
     boolean enabled,
     String provider,
-    Resend resend
+    Resend resend,
+    Boolean includeExternalLinks
 ) {
     public record Resend(String apiKey, String baseUrl) {
         @ConstructorBinding
@@ -25,16 +26,27 @@ public record EmailProperties(
         }
     }
 
-    /** Convenience constructor preserving existing test call sites. */
+    /** Convenience 4-arg constructor preserving existing test call sites. */
     public EmailProperties(String fromAddress, String fromName, String baseUrl, boolean enabled) {
-        this(fromAddress, fromName, baseUrl, enabled, "auto", new Resend("", "https://api.resend.com"));
+        this(fromAddress, fromName, baseUrl, enabled, "auto", new Resend("", "https://api.resend.com"), Boolean.TRUE);
+    }
+
+    /** Convenience 6-arg constructor preserving existing test call sites. */
+    public EmailProperties(
+        String fromAddress,
+        String fromName,
+        String baseUrl,
+        boolean enabled,
+        String provider,
+        Resend resend
+    ) {
+        this(fromAddress, fromName, baseUrl, enabled, provider, resend, Boolean.TRUE);
     }
 
     @ConstructorBinding
     public EmailProperties {
-        // A blank fromAddress is kept so SMTP can default to spring.mail.username and Resend tests TEST_SENDER.
         if (fromName == null || fromName.isBlank()) {
-            fromName = "HELIUM Exchange";
+            fromName = "Helium";
         }
         if (baseUrl == null || baseUrl.isBlank()) {
             baseUrl = "http://localhost:3000";
@@ -50,5 +62,12 @@ public record EmailProperties(
         if (resend == null) {
             resend = new Resend("", "https://api.resend.com");
         }
+        if (includeExternalLinks == null) {
+            includeExternalLinks = Boolean.TRUE;
+        }
+    }
+
+    public boolean linksEnabled() {
+        return !Boolean.FALSE.equals(includeExternalLinks);
     }
 }

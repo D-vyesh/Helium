@@ -14,7 +14,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
 /**
- * Resend HTTP API email transport with bounded HTTP timeouts and detailed error reporting.
+ * Resend HTTP API email transport with bounded HTTP timeouts and multipart text+html payload.
  */
 @Component
 public class ResendEmailService implements EmailTransport {
@@ -71,10 +71,6 @@ public class ResendEmailService implements EmailTransport {
         return sender();
     }
 
-    /**
-     * HELIUM_EMAIL_FROM (an address on a domain verified in Resend) with HELIUM_EMAIL_FROM_NAME.
-     * Without it, Resend's test sender is used, which only delivers to the Resend account owner's own address.
-     */
     String sender() {
         String from = props.fromAddress();
         if (from == null || from.isBlank()) {
@@ -91,7 +87,7 @@ public class ResendEmailService implements EmailTransport {
     }
 
     @Override
-    public void send(String to, String subject, String htmlBody) {
+    public void send(String to, String subject, EmailTemplates.RenderedEmail content) {
         if (apiKey.isBlank()) {
             throw new IllegalStateException("Resend API key is missing");
         }
@@ -100,7 +96,8 @@ public class ResendEmailService implements EmailTransport {
             "from", sender(),
             "to", List.of(to),
             "subject", subject,
-            "html", htmlBody
+            "text", content.plainText(),
+            "html", content.html()
         );
 
         try {

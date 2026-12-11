@@ -44,7 +44,7 @@ class ResendSenderTest {
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         EmailProperties props = new EmailProperties(
             "no-reply@divyesh.site",
-            "HELIUM Exchange",
+            "Helium",
             "https://helium.divyesh.site/",
             true,
             "resend",
@@ -55,19 +55,29 @@ class ResendSenderTest {
         server.expect(requestTo("https://api.resend.com/emails"))
             .andExpect(method(HttpMethod.POST))
             .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer re_test_123"))
-            .andExpect(jsonPath("$.from").value("HELIUM Exchange <no-reply@divyesh.site>"))
+            .andExpect(jsonPath("$.from").value("Helium <no-reply@divyesh.site>"))
             .andExpect(jsonPath("$.to[0]").value("user@example.com"))
-            .andExpect(jsonPath("$.subject").value("Verify your HELIUM account"))
+            .andExpect(jsonPath("$.subject").value("Verify your Helium email"))
+            .andExpect(jsonPath("$.text").value("Plain text body"))
+            .andExpect(jsonPath("$.html").value("<p>Verify</p>"))
             .andRespond(withSuccess("{\"id\":\"email_123\"}", MediaType.APPLICATION_JSON));
 
-        service.send("user@example.com", "Verify your HELIUM account", "<p>Verify</p>");
+        service.send(
+            "user@example.com",
+            "Verify your Helium email",
+            new EmailTemplates.RenderedEmail("Plain text body", "<p>Verify</p>")
+        );
         server.verify();
 
         server.reset();
         server.expect(requestTo("https://api.resend.com/emails"))
             .andRespond(withForbiddenRequest().body("{\"message\":\"Domain not verified\"}").contentType(MediaType.APPLICATION_JSON));
 
-        assertThatThrownBy(() -> service.send("user@example.com", "Subject", "<p>Body</p>"))
+        assertThatThrownBy(() -> service.send(
+            "user@example.com",
+            "Subject",
+            new EmailTemplates.RenderedEmail("Body", "<p>Body</p>")
+        ))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("403")
             .hasMessageContaining("Domain not verified");
