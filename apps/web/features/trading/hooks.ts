@@ -1,6 +1,6 @@
 "use client";
 
-import { isCandles, useLiveTicker } from "@/features/market-data/hooks";
+import { isCandle, isCandles, useLiveTicker } from "@/features/market-data/hooks";
 import { heliumApi } from "@/lib/api/client";
 import type { CandleResponse } from "@/lib/api/types";
 import { aggregateBars, applyLastPrice, mergeCandles, timeframe, toBars, type Bar, type Timeframe } from "@/lib/market/candles";
@@ -9,6 +9,24 @@ import { useMarketStream } from "@/lib/ws/market-stream";
 import { useTradingStream, type TradingSocketEvent } from "@/lib/ws/trading-stream";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+/** Fast O(1) patch for a single live candle update at the tail of an ordered list. */
+export function upsertLiveCandle(current: readonly CandleResponse[] | undefined, incoming: CandleResponse, keep = 1500): CandleResponse[] {
+  if (!current || current.length === 0) return [incoming];
+  const last = current[current.length - 1];
+  if (last.openTime === incoming.openTime) {
+    const next = current.slice();
+    next[next.length - 1] = incoming;
+    return next;
+  }
+  const incomingMs = Date.parse(incoming.openTime);
+  const lastMs = Date.parse(last.openTime);
+  if (Number.isFinite(incomingMs) && Number.isFinite(lastMs) && incomingMs > lastMs) {
+    const next = [...current, incoming];
+    return next.length > keep ? next.slice(-keep) : next;
+  }
+  return mergeCandles(current, [incoming], keep);
+}
 
 export type ChartBars = {
   bars: Bar[];
@@ -44,24 +62,31 @@ export function useChartBars(symbol: string, label: Timeframe): ChartBars {
 
   const needMinutes = isMinute || direct.isError;
   const minuteKey = queryKeys.candles(symbol, "1m");
-  const minutes = useQuery({
-    queryKey: minuteKey,
-    queryFn: () => heliumApi.candles(symbol, "1m"),
-    enabled: Boolean(symbol) && needMinutes,
-    refetchInterval: 60_000
-  });
 
   const onCandles = useCallback(
     (event: { type: string; payload: unknown }) => {
-      if (event.type !== "candles" || !isCandles(event.payload)) return;
-      const incoming = event.payload as CandleResponse[];
-      queryClient.setQueryData<CandleResponse[]>(minuteKey, (current) => mergeCandles(current, incoming));
+      if (event.type === "candle" && isCandle(event.payload)) {
+        const incoming = event.payload;
+        queryClient.setQueryData<CandleResponse[]>(minuteKey, (current) => upsertLiveCandle(current, incoming));
+        return;
+      }
+      if (event.type === "candles" && isCandles(event.payload)) {
+        const incoming = event.payload as CandleResponse[];
+        queryClient.setQueryData<CandleResponse[]>(minuteKey, (current) => mergeCandles(current, incoming));
+      }
     },
     // minuteKey is derived from symbol
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [queryClient, symbol]
   );
-  useMarketStream(needMinutes ? symbol : "", "candles", onCandles);
+  const candleStreamStatus = useMarketStream(needMinutes ? symbol : "", "candles", onCandles);
+
+  const minutes = useQuery({
+    queryKey: minuteKey,
+    queryFn: () => heliumApi.candles(symbol, "1m"),
+    enabled: Boolean(symbol) && needMinutes,
+    refetchInterval: candleStreamStatus === "connected" ? false : 60_000
+  });
 
   // The ticker moves the newest bar between candle updates. Its own timestamp decides which bar a
   // price belongs to, so a late or stalled ticker can't redraw an older bar or open a new one early.
@@ -69,13 +94,17 @@ export function useChartBars(symbol: string, label: Timeframe): ChartBars {
   const lastPrice = ticker.data?.lastPrice;
   const pricedAt = ticker.data?.updatedAt ? Date.parse(ticker.data.updatedAt) : Number.NaN;
 
+  // Compute historical bars only when candle history changes — not on every rapid price tick.
+  const baseBars = useMemo(() => {
+    if (!needMinutes && direct.data) return toBars(direct.data);
+    if (minutes.data) return aggregateBars(toBars(minutes.data), frame.label);
+    return [];
+  }, [needMinutes, direct.data, minutes.data, frame.label]);
+
   const bars = useMemo(() => {
-    let candles: Bar[];
-    if (!needMinutes && direct.data) candles = toBars(direct.data);
-    else if (minutes.data) candles = aggregateBars(toBars(minutes.data), frame.label);
-    else return [];
-    return Number.isFinite(pricedAt) ? applyLastPrice(candles, lastPrice, frame.label, pricedAt) : candles;
-  }, [needMinutes, direct.data, minutes.data, lastPrice, pricedAt, frame.label]);
+    if (!baseBars.length) return baseBars;
+    return Number.isFinite(pricedAt) ? applyLastPrice(baseBars, lastPrice, frame.label, pricedAt) : baseBars;
+  }, [baseBars, lastPrice, pricedAt, frame.label]);
 
   const active = needMinutes ? minutes : direct;
   return {

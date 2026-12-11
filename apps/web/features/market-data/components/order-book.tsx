@@ -5,13 +5,36 @@ import type { BookOrder } from "@/lib/api/types";
 import { cn } from "@/lib/utils/cn";
 import { formatFixed, formatPercent, formatPrice } from "@/lib/utils/format";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { useLiveOrderBook, useLiveTicker, useMarkets } from "../hooks";
 
 export type BookLevel = { price: number; quantity: number; cumulative: number };
 
 /** Groups resting orders by price and adds a running cumulative size from the touch outwards. */
 export function toLevels(orders: readonly BookOrder[], side: "bid" | "ask", depth: number): BookLevel[] {
+  if (orders.length === 0) return [];
+  // Fast path: live exchange snapshots arrive already strictly sorted with unique prices.
+  let preSortedUnique = true;
+  for (let i = 1; i < orders.length; i += 1) {
+    const prev = orders[i - 1].price;
+    const curr = orders[i].price;
+    if (side === "bid" ? curr >= prev : curr <= prev) {
+      preSortedUnique = false;
+      break;
+    }
+  }
+  if (preSortedUnique) {
+    const count = Math.min(orders.length, depth);
+    const out: BookLevel[] = new Array(count);
+    let running = 0;
+    for (let i = 0; i < count; i += 1) {
+      const { price, remainingQuantity } = orders[i];
+      running += remainingQuantity;
+      out[i] = { price, quantity: remainingQuantity, cumulative: running };
+    }
+    return out;
+  }
+
   const byPrice = new Map<number, number>();
   for (const order of orders) {
     byPrice.set(order.price, (byPrice.get(order.price) ?? 0) + order.remainingQuantity);
@@ -64,7 +87,14 @@ export function OrderBookLadder({
   const spreadPct = spread !== null && bestAsk ? (spread / bestAsk) * 100 : null;
   const last = ticker.data?.lastPrice;
   const open = ticker.data?.openPrice24h;
-  const direction = last !== undefined && open ? (last >= open ? "up" : "down") : null;
+  const direction =
+    ticker.tickDirection !== "neutral"
+      ? ticker.tickDirection
+      : last !== undefined && open
+        ? last >= open
+          ? "up"
+          : "down"
+        : null;
 
   return (
     <div className={cn("flex min-h-0 flex-col text-xs", className)}>
@@ -104,11 +134,24 @@ export function OrderBookLadder({
   );
 }
 
-function LadderRow({ level, max, side, digits, onSelect }: Readonly<{ level: BookLevel; max: number; side: "bid" | "ask"; digits: number; onSelect?: (price: number) => void }>) {
-  const width = `${Math.min(100, (level.cumulative / max) * 100)}%`;
+const LadderRow = memo(function LadderRow({
+  level,
+  max,
+  side,
+  digits,
+  onSelect
+}: Readonly<{ level: BookLevel; max: number; side: "bid" | "ask"; digits: number; onSelect?: (price: number) => void }>) {
+  const ratio = Math.min(1, Math.max(0, level.cumulative / max));
   const content = (
     <>
-      <span aria-hidden className={cn("absolute inset-y-px right-0 rounded-l-sm", side === "bid" ? "bg-buy/[0.09]" : "bg-sell/[0.09]")} style={{ width }} />
+      <span
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute inset-y-px inset-x-0 origin-right rounded-l-sm will-change-transform",
+          side === "bid" ? "bg-buy/[0.09]" : "bg-sell/[0.09]"
+        )}
+        style={{ transform: `scaleX(${ratio})` }}
+      />
       {/* Screen-reader words sit between the visible figures (sr-only is absolutely positioned, so the grid ignores them). */}
       <span className="sr-only">{onSelect ? "Use price " : "Price "}</span>
       <span className={cn("num relative text-left font-medium", side === "bid" ? "text-buy" : "text-sell")}>{formatPrice(level.price)}</span>
@@ -137,7 +180,7 @@ function LadderRow({ level, max, side, digits, onSelect }: Readonly<{ level: Boo
       </button>
     </div>
   );
-}
+});
 
 function LadderSkeleton({ rows, className }: Readonly<{ rows: number; className?: string }>) {
   return (

@@ -126,4 +126,34 @@ class LiveMarketDataCacheTest {
         verify(writeOnlyRedis, never()).cachedMarketData(any());
         verify(writeOnlyRedis, never()).cacheMarketData(any(), any(), any());
     }
+
+    @Test
+    void hotWritesUpdateLocalCacheWithoutSyncRedisAndCoalesceOnFlush() {
+        RedisInfrastructureService mockRedis = mock(RedisInfrastructureService.class);
+        when(mockRedis.enabled()).thenReturn(true);
+        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        LiveMarketDataCache hotCache = new LiveMarketDataCache(mockRedis, mapper, new SimpleMeterRegistry());
+
+        TickerResponse first = new TickerResponse(
+            "BTCUSDT", new BigDecimal("64000.00"), new BigDecimal("63000.00"), new BigDecimal("65000.00"),
+            new BigDecimal("62000.00"), new BigDecimal("100"), new BigDecimal("6400000"), 10,
+            new BigDecimal("63999.00"), new BigDecimal("64001.00"), new BigDecimal("2.00"), true, Instant.now()
+        );
+        TickerResponse second = new TickerResponse(
+            "BTCUSDT", new BigDecimal("64050.00"), new BigDecimal("63000.00"), new BigDecimal("65000.00"),
+            new BigDecimal("62000.00"), new BigDecimal("101"), new BigDecimal("6464050"), 11,
+            new BigDecimal("64049.00"), new BigDecimal("64051.00"), new BigDecimal("2.00"), true, Instant.now()
+        );
+
+        hotCache.putTickerHot("BTCUSDT", first, Duration.ofSeconds(20));
+        hotCache.putTickerHot("BTCUSDT", second, Duration.ofSeconds(20));
+
+        // Zero synchronous Redis calls on hot path; latest value served from memory immediately
+        assertThat(hotCache.ticker("BTCUSDT")).contains(second);
+        verify(mockRedis, never()).cacheMarketData(any(), any(), any());
+
+        // Background flush coalesces both updates into a single Redis SET
+        hotCache.flushHotWrites();
+        verify(mockRedis, times(1)).cacheMarketData(any(), any(), any());
+    }
 }

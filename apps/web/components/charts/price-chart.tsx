@@ -238,17 +238,31 @@ export function PriceChart({
     };
   }, [style, indicatorKey, crosshair]);
 
-  // Indicator values only change when bars do.
+  // Only compute indicators that are actually enabled, avoiding 5 full-series scans per tick.
   const computed = useMemo(() => {
+    if (!indicatorKey) {
+      return {
+        sma: [] as Series,
+        ema: [] as Series,
+        bollinger: { upper: [] as Series, middle: [] as Series, lower: [] as Series },
+        rsi: [] as Series,
+        macd: { line: [] as Series, signal: [] as Series, histogram: [] as Series }
+      };
+    }
+    const active = new Set(indicatorKey.split(",") as IndicatorKey[]);
     const closes = bars.map((bar) => bar.close);
     return {
-      sma: sma(closes, 20),
-      ema: ema(closes, 50),
-      bollinger: bollinger(closes, 20, 2),
-      rsi: rsi(closes, 14),
-      macd: macd(closes, 12, 26, 9)
+      sma: active.has("sma") ? sma(closes, 20) : ([] as Series),
+      ema: active.has("ema") ? ema(closes, 50) : ([] as Series),
+      bollinger: active.has("bollinger")
+        ? bollinger(closes, 20, 2)
+        : { upper: [] as Series, middle: [] as Series, lower: [] as Series },
+      rsi: active.has("rsi") ? rsi(closes, 14) : ([] as Series),
+      macd: active.has("macd")
+        ? macd(closes, 12, 26, 9)
+        : { line: [] as Series, signal: [] as Series, histogram: [] as Series }
     };
-  }, [bars]);
+  }, [bars, indicatorKey]);
 
   // Feed data. Runs after a rebuild too, because `handles` is read fresh.
   useEffect(() => {

@@ -13,6 +13,7 @@ import com.helium.core.app.api.LiveMarketDataModels.TradeResponse;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,6 +21,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import org.springframework.lang.Nullable;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -35,6 +37,7 @@ class LiveMarketDataCache {
     private final Counter hits;
     private final Counter misses;
     private final ConcurrentMap<String, CachedEntry> localObjects = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, PendingRedisWrite> pendingRedisWrites = new ConcurrentHashMap<>();
 
     LiveMarketDataCache(RedisInfrastructureService redis, ObjectMapper objectMapper, MeterRegistry meterRegistry) {
         this.redis = redis;
@@ -55,12 +58,21 @@ class LiveMarketDataCache {
         put("ticker:" + symbol, ticker, ttl);
     }
 
+    /** Updates local memory immediately and coalesces the Redis write onto the background flusher. */
+    void putTickerHot(String symbol, TickerResponse ticker, Duration ttl) {
+        putHot("ticker:" + symbol, ticker, ttl);
+    }
+
     Optional<TickerResponse> ticker(String symbol) {
         return get("ticker:" + symbol, TickerResponse.class);
     }
 
     void putStats(String symbol, MarketStatsResponse stats, Duration ttl) {
         put("stats:" + symbol, stats, ttl);
+    }
+
+    void putStatsHot(String symbol, MarketStatsResponse stats, Duration ttl) {
+        putHot("stats:" + symbol, stats, ttl);
     }
 
     Optional<MarketStatsResponse> stats(String symbol) {
@@ -71,6 +83,10 @@ class LiveMarketDataCache {
         put("orderbook:" + symbol, orderBook, ttl);
     }
 
+    void putOrderBookHot(String symbol, OrderBookResponse orderBook, Duration ttl) {
+        putHot("orderbook:" + symbol, orderBook, ttl);
+    }
+
     Optional<OrderBookResponse> orderBook(String symbol) {
         return get("orderbook:" + symbol, OrderBookResponse.class);
     }
@@ -79,12 +95,20 @@ class LiveMarketDataCache {
         put("trades:" + symbol, trades, ttl);
     }
 
+    void putTradesHot(String symbol, List<TradeResponse> trades, Duration ttl) {
+        putHot("trades:" + symbol, trades, ttl);
+    }
+
     List<TradeResponse> trades(String symbol) {
         return get("trades:" + symbol, TRADES).orElse(List.of());
     }
 
     void putCandles(String symbol, String interval, List<CandleResponse> candles, Duration ttl) {
         put("candles:" + symbol + ":" + interval, candles, ttl);
+    }
+
+    void putCandlesHot(String symbol, String interval, List<CandleResponse> candles, Duration ttl) {
+        putHot("candles:" + symbol + ":" + interval, candles, ttl);
     }
 
     List<CandleResponse> candles(String symbol, String interval) {
@@ -104,6 +128,10 @@ class LiveMarketDataCache {
         put("status", status, ttl);
     }
 
+    void putStatusHot(StreamStatusResponse status, Duration ttl) {
+        putHot("status", status, ttl);
+    }
+
     Optional<StreamStatusResponse> status() {
         return get("status", StreamStatusResponse.class);
     }
@@ -111,8 +139,31 @@ class LiveMarketDataCache {
     private void put(String key, Object value, Duration ttl) {
         long expiresAt = System.currentTimeMillis() + Math.max(1L, ttl.toMillis());
         localObjects.put(key, new CachedEntry(value, expiresAt));
+        pendingRedisWrites.remove(key);
         if (redis.enabled()) {
             redis.cacheMarketData("live:" + key, toJson(value), ttl);
+        }
+    }
+
+    private void putHot(String key, Object value, Duration ttl) {
+        long expiresAt = System.currentTimeMillis() + Math.max(1L, ttl.toMillis());
+        localObjects.put(key, new CachedEntry(value, expiresAt));
+        if (redis.enabled()) {
+            pendingRedisWrites.put(key, new PendingRedisWrite(value, ttl));
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${HELIUM_MARKET_DATA_REDIS_FLUSH_MS:1000}")
+    void flushHotWrites() {
+        if (!redis.enabled() || pendingRedisWrites.isEmpty()) {
+            return;
+        }
+        List<String> keys = new ArrayList<>(pendingRedisWrites.keySet());
+        for (String key : keys) {
+            PendingRedisWrite pending = pendingRedisWrites.remove(key);
+            if (pending != null) {
+                redis.cacheMarketData("live:" + key, toJson(pending.value()), pending.ttl());
+            }
         }
     }
 
@@ -156,6 +207,8 @@ class LiveMarketDataCache {
     }
 
     private record CachedEntry(Object value, long expiresAtMillis) {}
+
+    private record PendingRedisWrite(Object value, Duration ttl) {}
 
     private String toJson(Object value) {
         try {

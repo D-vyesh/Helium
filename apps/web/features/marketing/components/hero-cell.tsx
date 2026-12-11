@@ -7,7 +7,6 @@ import { PriceChange } from "@/components/ui/stat";
 import { changePercent, pairLabel, useCandles, useLiveTicker, useMarkets } from "@/features/market-data/hooks";
 import { cn } from "@/lib/utils/cn";
 import { formatCompact, formatPrice } from "@/lib/utils/format";
-import { useRef } from "react";
 
 const PREFERRED = "BTCUSDT";
 
@@ -23,9 +22,7 @@ export function HeroCell({ className }: Readonly<{ className?: string }>) {
   const candles = useCandles(symbol, "1m", { limit: 120 });
 
   const last = ticker.data?.lastPrice;
-  const previous = useRef<number | undefined>(undefined);
-  const tick = last !== undefined && previous.current !== undefined && last !== previous.current ? (last > previous.current ? "up" : "down") : null;
-  previous.current = last;
+  const tick = ticker.tickDirection;
 
   const unavailable = ticker.isError || markets.isError;
   const closes = (candles.data ?? []).map((candle) => candle.close);
@@ -52,7 +49,13 @@ export function HeroCell({ className }: Readonly<{ className?: string }>) {
             <>
               <p className="num text-display-lg font-semibold leading-none tracking-[-0.03em] text-pearl">
                 {last !== undefined ? (
-                  <span className={cn("rounded-sm", tick === "up" && "motion-safe:animate-tick-up", tick === "down" && "motion-safe:animate-tick-down")} key={last}>
+                  <span
+                    className={cn(
+                      "rounded-sm transition-colors duration-150",
+                      tick === "up" && "text-buy",
+                      tick === "down" && "text-sell"
+                    )}
+                  >
                     {formatPrice(last)}
                   </span>
                 ) : (

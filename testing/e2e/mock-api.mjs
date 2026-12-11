@@ -1095,6 +1095,60 @@ export async function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 
     for (const client of sockets) if (client.path === path) sendEvent(client, event);
   }
 
+  function decodeClientFrames(buffer) {
+    const messages = [];
+    let offset = 0;
+    while (offset + 2 <= buffer.length) {
+      const opcode = buffer[offset] & 0x0f;
+      const masked = (buffer[offset + 1] & 0x80) !== 0;
+      let length = buffer[offset + 1] & 0x7f;
+      let cursor = offset + 2;
+      if (length === 126) {
+        if (cursor + 2 > buffer.length) break;
+        length = buffer.readUInt16BE(cursor);
+        cursor += 2;
+      } else if (length === 127) {
+        if (cursor + 8 > buffer.length) break;
+        length = Number(buffer.readBigUInt64BE(cursor));
+        cursor += 8;
+      }
+      const maskSize = masked ? 4 : 0;
+      if (cursor + maskSize + length > buffer.length) break;
+      let payload;
+      if (masked) {
+        const mask = buffer.subarray(cursor, cursor + 4);
+        cursor += 4;
+        payload = Buffer.allocUnsafe(length);
+        for (let i = 0; i < length; i += 1) payload[i] = buffer[cursor + i] ^ mask[i % 4];
+      } else {
+        payload = buffer.subarray(cursor, cursor + length);
+      }
+      offset = cursor + length;
+      messages.push({ opcode, text: opcode === 0x1 ? payload.toString("utf8") : "" });
+    }
+    return messages;
+  }
+
+  function topicEvent(topic, now) {
+    const normalized = String(topic || "").trim().toUpperCase();
+    if (normalized === "ALL/TICKERS") {
+      const all = [...markets.values()].map((market) => ticker(market, now));
+      return { type: "tickers", topic: "ALL/TICKERS", time: iso(now), payload: all };
+    }
+    const [rawSymbol, rawChannel] = normalized.split("/");
+    if (!rawSymbol || !rawChannel) return null;
+    const channel = rawChannel.toLowerCase();
+    const market = markets.get(rawSymbol);
+    if (!market) return null;
+    const payload =
+      channel === "ticker" ? ticker(market, now)
+      : channel === "orderbook" ? orderBook(market, now)
+      : channel === "trades" ? market.trades.slice(0, 50)
+      : channel === "candles" ? market.bars.slice(-2).map((bar) => candle(market, bar, now))
+      : null;
+    return payload === null ? null : { type: channel, topic: normalized, time: iso(now), payload };
+  }
+
   function marketEvent(symbol, channel, now) {
     const market = markets.get(symbol);
     if (!market) return null;
@@ -1104,7 +1158,7 @@ export async function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 
       : channel === "trades" ? market.trades.slice(0, 50)
       : channel === "candles" ? market.bars.slice(-2).map((bar) => candle(market, bar, now))
       : null;
-    return payload === null ? null : { type: channel, topic: `markets.${symbol}.${channel}`, time: iso(now), payload };
+    return payload === null ? null : { type: channel, topic: `${symbol}/${channel.toUpperCase()}`, time: iso(now), payload };
   }
 
   const server = createServer(async (req, res) => {
@@ -1149,9 +1203,10 @@ export async function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 
   server.on("upgrade", (req, socket) => {
     const key = req.headers["sec-websocket-key"];
     const url = new URL(req.url ?? "/", "http://mock.local");
+    const isMultiplex = url.pathname === "/ws/markets/stream";
     const marketMatch = /^\/ws\/markets\/([^/]+)\/(ticker|trades|orderbook|candles)$/.exec(url.pathname);
     const isTrading = url.pathname === "/ws/trading/orders" || url.pathname === "/ws/notifications";
-    if (!key || (!marketMatch && !isTrading) || (marketMatch && !markets.has(decodeURIComponent(marketMatch[1]).toUpperCase()))) {
+    if (!key || (!isMultiplex && !marketMatch && !isTrading) || (marketMatch && !markets.has(decodeURIComponent(marketMatch[1]).toUpperCase()))) {
       socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
       return;
     }
@@ -1161,6 +1216,8 @@ export async function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 
     const client = {
       socket,
       path: url.pathname,
+      multiplex: isMultiplex,
+      topics: new Set(),
       symbol: marketMatch ? decodeURIComponent(marketMatch[1]).toUpperCase() : null,
       channel: marketMatch ? marketMatch[2] : null
     };
@@ -1169,13 +1226,43 @@ export async function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 
     socket.on("close", drop);
     socket.on("error", drop);
     socket.on("data", (buffer) => {
-      const opcode = buffer[0] & 0x0f;
-      if (opcode === 0x8) {
-        socket.end(frame("", 0x8));
-        drop();
-      } else if (opcode === 0x9) socket.write(frame("", 0xa));
+      for (const msg of decodeClientFrames(buffer)) {
+        if (msg.opcode === 0x8) {
+          socket.end(frame("", 0x8));
+          drop();
+          return;
+        }
+        if (msg.opcode === 0x9) {
+          socket.write(frame("", 0xa));
+          continue;
+        }
+        if (msg.opcode === 0x1 && client.multiplex && msg.text) {
+          try {
+            const control = JSON.parse(msg.text);
+            const list = Array.isArray(control.topics) ? control.topics : [];
+            if (control.op === "subscribe") {
+              const now = Date.now();
+              for (const raw of list) {
+                const topic = String(raw || "").trim().toUpperCase();
+                if (!topic || client.topics.has(topic)) continue;
+                client.topics.add(topic);
+                const event = topicEvent(topic, now);
+                if (event) sendEvent(client, event);
+              }
+            } else if (control.op === "unsubscribe") {
+              for (const raw of list) {
+                client.topics.delete(String(raw || "").trim().toUpperCase());
+              }
+            } else if (control.op === "ping") {
+              sendEvent(client, { type: "pong", topic: "STREAM", time: iso(Date.now()), payload: null });
+            }
+          } catch {
+            // Ignore malformed mock control frames.
+          }
+        }
+      }
     });
-    sendEvent(client, { type: "connected", topic: url.pathname, time: iso(Date.now()), payload: null });
+    sendEvent(client, { type: "connected", topic: isMultiplex ? "STREAM" : url.pathname, time: iso(Date.now()), payload: null });
     if (client.symbol) {
       const event = marketEvent(client.symbol, client.channel, Date.now());
       if (event) sendEvent(client, event);
@@ -1189,7 +1276,15 @@ export async function startMockApi({ port = Number(process.env.MOCK_API_PORT ?? 
     matchRestingOrders(now);
     beat += 1;
     for (const client of sockets) {
-      if (client.symbol) {
+      if (client.multiplex) {
+        for (const topic of client.topics) {
+          const event = topicEvent(topic, now);
+          if (event) sendEvent(client, event);
+        }
+        if (beat % 15 === 0) {
+          sendEvent(client, { type: "heartbeat", topic: "STREAM", time: iso(now), payload: null });
+        }
+      } else if (client.symbol) {
         const event = marketEvent(client.symbol, client.channel, now);
         if (event) sendEvent(client, event);
       } else if (beat % 15 === 0) {

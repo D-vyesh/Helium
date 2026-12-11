@@ -10,7 +10,7 @@ import { MetricRow } from "@/components/ui/stat";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
-import { pairLabel, useLiveTicker } from "@/features/market-data/hooks";
+import { pairLabel, useLiveQuote } from "@/features/market-data/hooks";
 import { heliumApi } from "@/lib/api/client";
 import { errorMessage } from "@/lib/api/errors";
 import type { MarketView, OrderSide, OrderType, TimeInForce } from "@/lib/api/types";
@@ -72,7 +72,7 @@ export function OrderTicket({
 }>) {
   const queryClient = useQueryClient();
   const preferences = usePreferences();
-  const ticker = useLiveTicker(symbol);
+  const quoteData = useLiveQuote(symbol);
   const balances = useQuery({ queryKey: queryKeys.balances, queryFn: heliumApi.balances });
   const [confirmOrders, setConfirmOrders] = useLocalState("helium.trade.confirmOrders", true);
 
@@ -114,10 +114,10 @@ export function OrderTicket({
     seeded.current = null;
   }, [symbol]);
   useEffect(() => {
-    if (seeded.current === symbol || !ticker.data?.lastPrice) return;
+    if (seeded.current === symbol || !quoteData.lastPrice) return;
     seeded.current = symbol;
-    setPrice((current) => current || toFixedDown(ticker.data!.lastPrice, market.priceScale));
-  }, [symbol, ticker.data, market.priceScale]);
+    setPrice((current) => current || toFixedDown(quoteData.lastPrice!, market.priceScale));
+  }, [symbol, quoteData.lastPrice, market.priceScale]);
 
   // A price clicked in the order book fills the ticket.
   useEffect(() => {
@@ -128,8 +128,8 @@ export function OrderTicket({
 
   const input: TicketInput = { kind, side, price, stopPrice, quantity, timeInForce, postOnly, slippagePercent };
   const { type, timeInForce: effectiveTif } = orderShape(input);
-  const bestBid = ticker.data?.bestBid || null;
-  const bestAsk = ticker.data?.bestAsk || null;
+  const bestBid = quoteData.bestBid;
+  const bestAsk = quoteData.bestAsk;
   const reference = referencePrice(input, bestBid, bestAsk);
   const quantityNumber = parseDecimal(quantity);
   const value = quantityNumber && reference ? quantityNumber * reference : null;
@@ -282,7 +282,7 @@ export function OrderTicket({
         }}
       >
         {kind === "stop" ? (
-          <TicketField error={shown("stopPrice")} hint={stopHint(side, stopPrice, ticker.data?.lastPrice)}>
+          <TicketField error={shown("stopPrice")} hint={stopHint(side, stopPrice, quoteData.lastPrice)}>
             <AmountInput aria-label={`Trigger price in ${quote}`} invalid={Boolean(shown("stopPrice"))} leading="Trigger" onChange={(event) => setStopPrice(event.target.value)} placeholder="0.00" unit={quote} value={stopPrice} />
           </TicketField>
         ) : null}
@@ -293,7 +293,7 @@ export function OrderTicket({
               <AmountInput aria-label={`${kind === "stop" ? "Limit price" : "Price"} in ${quote}`} invalid={Boolean(shown("price"))} leading={kind === "stop" ? "Limit" : "Price"} onChange={(event) => setPrice(event.target.value)} placeholder="0.00" unit={quote} value={price} />
             </div>
             <div className="flex gap-1.5">
-              <QuickPrice label="Last" onPick={() => ticker.data && setPrice(toFixedDown(ticker.data.lastPrice, market.priceScale))} />
+              <QuickPrice label="Last" onPick={() => quoteData.lastPrice && setPrice(toFixedDown(quoteData.lastPrice, market.priceScale))} />
               <QuickPrice label="Best bid" onPick={() => bestBid && setPrice(toFixedDown(bestBid, market.priceScale))} />
               <QuickPrice label="Best ask" onPick={() => bestAsk && setPrice(toFixedDown(bestAsk, market.priceScale))} />
             </div>

@@ -121,8 +121,8 @@ const config: Config = {
         "scale-in": "scale-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
         shimmer: "shimmer 1.8s linear infinite",
         "line-in": "line-in 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both",
-        "tick-up": "tick-up 900ms ease-out",
-        "tick-down": "tick-down 900ms ease-out"
+        "tick-up": "tick-up 220ms ease-out",
+        "tick-down": "tick-down 220ms ease-out"
       }
     }
   },

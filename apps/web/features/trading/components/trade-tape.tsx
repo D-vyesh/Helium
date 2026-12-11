@@ -3,8 +3,20 @@
 import { ScrollRegion } from "@/components/ui/scroll-region";
 import { EmptyState, ErrorState } from "@/components/ui/state";
 import { useLiveTrades, useMarkets } from "@/features/market-data/hooks";
+import type { PublicTrade } from "@/lib/api/types";
 import { cn } from "@/lib/utils/cn";
 import { formatFixed, formatPrice, shortTime } from "@/lib/utils/format";
+import { memo } from "react";
+
+const TradeRow = memo(function TradeRow({ trade, digits }: Readonly<{ trade: PublicTrade; digits: number }>) {
+  return (
+    <li className="grid grid-cols-3 gap-2 px-3 py-[3px] leading-5">
+      <span className={cn("num font-medium", trade.buyerMaker ? "text-sell" : "text-buy")}>{formatPrice(trade.price)}</span>
+      <span className="num text-right text-pearl/90">{formatFixed(trade.quantity, digits)}</span>
+      <span className="num text-right text-mist">{shortTime(trade.tradedAt)}</span>
+    </li>
+  );
+});
 
 /** Latest public trades. Colour follows the taker: green when a buyer lifted the ask. */
 export function TradeTape({ symbol, baseAsset, quoteAsset, limit = 40, className }: Readonly<{ symbol: string; baseAsset: string; quoteAsset: string; limit?: number; className?: string }>) {
@@ -34,11 +46,7 @@ export function TradeTape({ symbol, baseAsset, quoteAsset, limit = 40, className
       ) : (
         <ScrollRegion as="ol" className="min-h-0 flex-1 overflow-y-auto" label="Recent trades">
           {rows.map((trade) => (
-            <li className="grid grid-cols-3 gap-2 px-3 py-[3px] leading-5" key={trade.executionId}>
-              <span className={cn("num font-medium", trade.buyerMaker ? "text-sell" : "text-buy")}>{formatPrice(trade.price)}</span>
-              <span className="num text-right text-pearl/90">{formatFixed(trade.quantity, digits)}</span>
-              <span className="num text-right text-mist">{shortTime(trade.tradedAt)}</span>
-            </li>
+            <TradeRow digits={digits} key={trade.executionId} trade={trade} />
           ))}
         </ScrollRegion>
       )}

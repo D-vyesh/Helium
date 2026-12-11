@@ -10,6 +10,7 @@ import com.helium.core.app.api.LiveMarketDataModels.OrderBookResponse;
 import com.helium.core.app.api.LiveMarketDataModels.StreamStatusResponse;
 import com.helium.core.app.api.LiveMarketDataModels.TickerResponse;
 import com.helium.core.app.api.LiveMarketDataModels.TradeResponse;
+import com.helium.core.app.api.MarketDataWebSocketHandler.SnapshotEvent;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -21,18 +22,23 @@ import java.math.RoundingMode;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -58,6 +64,7 @@ public class LiveMarketDataService {
     /** Binance's maximum klines per request, and the largest {@code limit} the API accepts. */
     public static final int MAX_CANDLE_LIMIT = 1000;
     private static final BigDecimal ZERO = BigDecimal.ZERO;
+    private static final long STREAM_FRESHNESS_SECONDS = 15L;
 
     private final LiveMarketDataProperties properties;
     private final LiveMarketDataCache cache;
@@ -66,6 +73,7 @@ public class LiveMarketDataService {
     private final RestClient restClient;
     private final StandardWebSocketClient webSocketClient;
     private final ScheduledExecutorService reconnectExecutor;
+    private final ScheduledExecutorService broadcastExecutor;
     private final ExecutorService refreshExecutor;
     private final Counter reconnectCounter;
     private final Counter droppedMessageCounter;
@@ -73,6 +81,14 @@ public class LiveMarketDataService {
     private final Timer restRefreshTimer;
     private final Timer streamMessageTimer;
     private final ConcurrentMap<String, BookState> books = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Deque<TradeResponse>> tradeHistoryBySymbol = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Deque<TradeResponse>> pendingTradeDeltas = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, NavigableMap<Instant, CandleResponse>> streamCandlesBySymbol = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, CandleResponse> pendingCandles = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Long> lastTradeTimeMsBySymbol = new ConcurrentHashMap<>();
+    private final Set<String> dirtyTickers = ConcurrentHashMap.newKeySet();
+    private final Set<String> dirtyAllTickers = ConcurrentHashMap.newKeySet();
+    private final Set<String> dirtyOrderBooks = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, java.util.concurrent.locks.ReentrantLock> candleFetchLocks = new ConcurrentHashMap<>();
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     private final AtomicBoolean refreshInProgress = new AtomicBoolean(false);
@@ -82,7 +98,10 @@ public class LiveMarketDataService {
     private final AtomicLong droppedMessages = new AtomicLong(0);
     private final AtomicLong snapshotRebuilds = new AtomicLong(0);
     private volatile WebSocketSession streamSession;
+    private volatile ScheduledFuture<?> broadcastTask;
     private volatile Instant lastMessageAt;
+    private volatile long lastOrderBookFlushMs;
+    private volatile long lastAllTickersFlushMs;
 
     public LiveMarketDataService(
         LiveMarketDataProperties properties,
@@ -99,12 +118,14 @@ public class LiveMarketDataService {
         this.restClient = restClientBuilder.requestFactory(requestFactory()).baseUrl(properties.restBaseUrl()).build();
         this.webSocketClient = createWebSocketClient();
         this.reconnectExecutor = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("binance-market-stream-", 0).factory());
+        this.broadcastExecutor = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("market-broadcast-flush-", 0).factory());
         this.refreshExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.reconnectCounter = Counter.builder("helium_market_ws_reconnects_total").register(meterRegistry);
         this.droppedMessageCounter = Counter.builder("helium_market_dropped_messages_total").register(meterRegistry);
         this.snapshotRebuildCounter = Counter.builder("helium_market_snapshot_rebuilds_total").register(meterRegistry);
         this.restRefreshTimer = Timer.builder("helium_market_rest_refresh_seconds").register(meterRegistry);
         this.streamMessageTimer = Timer.builder("helium_market_stream_message_seconds").register(meterRegistry);
+        this.webSocketHandler.setSnapshotProvider(this::snapshotForTopic);
     }
 
     private static StandardWebSocketClient createWebSocketClient() {
@@ -134,15 +155,48 @@ public class LiveMarketDataService {
         if (cache.markets().isEmpty()) {
             cache.putMarkets(configuredMarkets(), properties.cacheTtl());
         }
+        startBroadcastLoop();
         connectStream();
         refreshExecutor.execute(this::refreshAll);
     }
 
+    private void startBroadcastLoop() {
+        if (broadcastTask != null && !broadcastTask.isCancelled()) {
+            return;
+        }
+        long intervalMs = properties.broadcastIntervalMs();
+        broadcastTask = broadcastExecutor.scheduleAtFixedRate(
+            this::safeFlushTick,
+            intervalMs,
+            intervalMs,
+            TimeUnit.MILLISECONDS
+        );
+    }
+
     @Scheduled(fixedDelayString = "${HELIUM_MARKET_DATA_REST_REFRESH_MS:30000}")
     public void scheduledRefresh() {
-        if (properties.enabled()) {
+        if (!properties.enabled()) {
+            return;
+        }
+        if (isStreamFresh()) {
+            refreshMarketsAndMissingState();
+        } else {
             refreshAll();
         }
+    }
+
+    @Scheduled(fixedDelay = 5000)
+    public void scheduledStatusPublish() {
+        if (properties.enabled()) {
+            cache.putStatusHot(currentStatus(), properties.cacheTtl());
+        }
+    }
+
+    private boolean isStreamFresh() {
+        Instant last = lastMessageAt;
+        return connected.get()
+            && last != null
+            && Duration.between(last, Instant.now()).getSeconds() < STREAM_FRESHNESS_SECONDS;
     }
 
     public List<MarketView> markets() {
@@ -262,12 +316,51 @@ public class LiveMarketDataService {
     }
 
     public StreamStatusResponse status() {
+        if (connected.get() || lastMessageAt != null) {
+            return currentStatus();
+        }
         return cache.status().orElseGet(this::currentStatus);
     }
 
     public boolean supports(String symbol) {
         String normalized = normalize(symbol);
         return properties.symbols().contains(normalized);
+    }
+
+    Optional<SnapshotEvent> snapshotForTopic(String normalizedTopic) {
+        if (normalizedTopic == null || normalizedTopic.isBlank()) {
+            return Optional.empty();
+        }
+        if ("ALL/TICKERS".equals(normalizedTopic)) {
+            List<TickerResponse> all = properties.symbols().stream()
+                .map(cache::ticker)
+                .flatMap(Optional::stream)
+                .toList();
+            return all.isEmpty() ? Optional.empty() : Optional.of(new SnapshotEvent("tickers", all));
+        }
+        int slash = normalizedTopic.indexOf('/');
+        if (slash <= 0 || slash >= normalizedTopic.length() - 1) {
+            return Optional.empty();
+        }
+        String symbol = normalize(normalizedTopic.substring(0, slash));
+        String channel = normalizedTopic.substring(slash + 1);
+        if (!supports(symbol)) {
+            return Optional.empty();
+        }
+        return switch (channel) {
+            case "TICKER" -> cache.ticker(symbol).map(ticker -> new SnapshotEvent("ticker", ticker));
+            case "ORDERBOOK" -> cache.orderBook(symbol)
+                .map(book -> new SnapshotEvent("orderbook", sliceOrderBook(book, properties.orderBookBroadcastDepth())));
+            case "TRADES" -> {
+                List<TradeResponse> trades = cache.trades(symbol);
+                yield trades.isEmpty() ? Optional.empty() : Optional.of(new SnapshotEvent("trades", trades));
+            }
+            case "CANDLES" -> {
+                List<CandleResponse> candles = cache.candles(symbol, INTERVAL);
+                yield candles.isEmpty() ? Optional.empty() : Optional.of(new SnapshotEvent("candles", candles));
+            }
+            default -> Optional.empty();
+        };
     }
 
     private void refreshAll() {
@@ -290,6 +383,42 @@ public class LiveMarketDataService {
                 CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
                 publishStatus();
             });
+        } finally {
+            refreshInProgress.set(false);
+        }
+    }
+
+    /**
+     * When the live WebSocket stream is healthy, avoid clobbering live prices, order books,
+     * trades, and candles with slower REST snapshots; only refresh market metadata and
+     * backfill any feed that has not yet been seeded.
+     */
+    private void refreshMarketsAndMissingState() {
+        if (!refreshInProgress.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            List<CompletableFuture<Void>> tasks = new ArrayList<>();
+            tasks.add(CompletableFuture.runAsync(
+                () -> cache.putMarkets(loadMarkets(), properties.cacheTtl()),
+                refreshExecutor
+            ));
+            for (String symbol : properties.symbols()) {
+                if (cache.ticker(symbol).isEmpty()) {
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "ticker", () -> refreshTicker(symbol)), refreshExecutor));
+                }
+                BookState state = books.get(symbol);
+                if (state == null || !state.initialized) {
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "depth", () -> refreshDepth(symbol, false)), refreshExecutor));
+                }
+                if (cache.trades(symbol).isEmpty()) {
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "trades", () -> refreshTrades(symbol)), refreshExecutor));
+                }
+                if (cache.candles(symbol, INTERVAL).isEmpty()) {
+                    tasks.add(CompletableFuture.runAsync(() -> safeRefresh(symbol, "candles", () -> refreshCandles(symbol)), refreshExecutor));
+                }
+            }
+            CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).join();
         } finally {
             refreshInProgress.set(false);
         }
@@ -335,12 +464,17 @@ public class LiveMarketDataService {
         TickerResponse existing = cache.ticker(symbol).orElse(null);
         BigDecimal bid = existing == null ? ZERO : existing.bestBid();
         BigDecimal ask = existing == null ? ZERO : existing.bestAsk();
+        BigDecimal lastPrice = decimal(root, "lastPrice");
+        Long recentTradeMs = lastTradeTimeMsBySymbol.get(symbol);
+        if (existing != null && recentTradeMs != null && System.currentTimeMillis() - recentTradeMs < 2000L) {
+            lastPrice = existing.lastPrice();
+        }
         TickerResponse ticker = new TickerResponse(
             symbol,
-            decimal(root, "lastPrice"),
+            lastPrice,
             decimal(root, "openPrice"),
-            decimal(root, "highPrice"),
-            decimal(root, "lowPrice"),
+            decimal(root, "highPrice").max(lastPrice),
+            decimal(root, "lowPrice").signum() == 0 ? lastPrice : decimal(root, "lowPrice").min(lastPrice),
             decimal(root, "volume"),
             decimal(root, "quoteVolume"),
             root.path("count").asLong(0),
@@ -350,8 +484,8 @@ public class LiveMarketDataService {
             true,
             Instant.now()
         );
-        cache.putTicker(symbol, ticker, properties.cacheTtl());
-        cache.putStats(symbol, new MarketStatsResponse(
+        cache.putTickerHot(symbol, ticker, properties.cacheTtl());
+        cache.putStatsHot(symbol, new MarketStatsResponse(
             symbol,
             decimal(root, "priceChange"),
             decimal(root, "priceChangePercent"),
@@ -366,7 +500,7 @@ public class LiveMarketDataService {
             instant(root.path("closeTime").asLong(0)),
             ticker.updatedAt()
         ), properties.cacheTtl());
-        broadcast(symbol, "TICKER", "ticker", ticker);
+        markTickerDirty(symbol);
     }
 
     private void refreshDepth(String symbol, boolean rebuild) {
@@ -388,7 +522,7 @@ public class LiveMarketDataService {
             root.path("asks").forEach(level -> putLevel(state.asks, level));
             state.lastUpdateId = root.path("lastUpdateId").asLong(0);
             state.initialized = true;
-            publishOrderBook(symbol, state);
+            publishOrderBookImmediate(symbol, state);
         }
         if (rebuild) {
             snapshotRebuilds.incrementAndGet();
@@ -410,7 +544,17 @@ public class LiveMarketDataService {
         List<TradeResponse> trades = new ArrayList<>();
         root.forEach(node -> trades.add(toTrade(symbol, node)));
         trades.sort(Comparator.comparing(TradeResponse::sequence).reversed());
-        cache.putTrades(symbol, trades, properties.cacheTtl());
+        Deque<TradeResponse> history = tradeHistoryBySymbol.computeIfAbsent(symbol, ignored -> new ArrayDeque<>());
+        synchronized (history) {
+            history.clear();
+            for (TradeResponse trade : trades) {
+                if (history.size() >= properties.tradeLimit()) {
+                    break;
+                }
+                history.addLast(trade);
+            }
+            cache.putTradesHot(symbol, List.copyOf(history), properties.cacheTtl());
+        }
         broadcast(symbol, "TRADES", "trades", trades);
     }
 
@@ -426,10 +570,20 @@ public class LiveMarketDataService {
         if (root == null || !root.isArray()) {
             return;
         }
-        List<CandleResponse> candles = new ArrayList<>();
-        root.forEach(node -> candles.add(toCandle(symbol, node, INTERVAL, true)));
-        cache.putCandles(symbol, INTERVAL, candles, properties.cacheTtl());
-        broadcast(symbol, "CANDLES", "candles", candles);
+        Instant now = Instant.now();
+        NavigableMap<Instant, CandleResponse> candleMap = streamCandlesBySymbol.computeIfAbsent(symbol, ignored -> new TreeMap<>());
+        List<CandleResponse> snapshot;
+        synchronized (candleMap) {
+            root.forEach(node -> {
+                CandleResponse candle = toCandle(symbol, node, INTERVAL, true);
+                CandleResponse adjusted = candle.closeTime().isAfter(now) ? withClosed(candle, false) : candle;
+                candleMap.put(adjusted.openTime(), adjusted);
+            });
+            trimCandles(candleMap);
+            snapshot = List.copyOf(candleMap.values());
+        }
+        cache.putCandlesHot(symbol, INTERVAL, snapshot, properties.cacheTtl());
+        broadcast(symbol, "CANDLES", "candles", snapshot);
     }
 
     private void connectStream() {
@@ -443,7 +597,7 @@ public class LiveMarketDataService {
                 return List.of(
                     lower + "@bookTicker",
                     lower + "@depth@100ms",
-                    lower + "@trade",
+                    lower + "@aggTrade",
                     lower + "@miniTicker",
                     lower + "@kline_" + INTERVAL
                 ).stream();
@@ -498,14 +652,13 @@ public class LiveMarketDataService {
                     handleBookTicker(symbol, data);
                 } else if (stream.contains("@depth")) {
                     handleDepth(symbol, data);
-                } else if (stream.endsWith("@trade")) {
+                } else if (stream.endsWith("@aggTrade") || stream.endsWith("@trade")) {
                     handleTrade(symbol, data);
                 } else if (stream.endsWith("@miniTicker")) {
                     handleMiniTicker(symbol, data);
                 } else if (stream.contains("@kline_")) {
                     handleKline(symbol, data.path("k"));
                 }
-                publishStatus();
             } catch (Exception exception) {
                 incrementDroppedMessage();
                 log.warn("Unable to process Binance market stream frame", exception);
@@ -518,6 +671,9 @@ public class LiveMarketDataService {
         BigDecimal ask = decimal(data, "a");
         TickerResponse current = cache.ticker(symbol).orElse(null);
         if (current == null) {
+            return;
+        }
+        if (current.bestBid().compareTo(bid) == 0 && current.bestAsk().compareTo(ask) == 0) {
             return;
         }
         TickerResponse updated = new TickerResponse(
@@ -535,8 +691,8 @@ public class LiveMarketDataService {
             current.enabled(),
             Instant.now()
         );
-        cache.putTicker(symbol, updated, properties.cacheTtl());
-        broadcast(symbol, "TICKER", "ticker", updated);
+        cache.putTickerHot(symbol, updated, properties.cacheTtl());
+        dirtyTickers.add(symbol);
     }
 
     /**
@@ -544,11 +700,25 @@ public class LiveMarketDataService {
      * ticker and the stats on its own. It creates them when the REST refresh hasn't (Binance can
      * refuse REST calls while the stream keeps working); the book prices and trade count, which
      * the mini ticker lacks, are kept from what the REST refresh and book ticker wrote.
+     * When a real-time trade arrived more recently than this 1-second mini ticker frame, its
+     * fresher {@code lastPrice} is preserved so the price never snaps backwards.
      */
     private void handleMiniTicker(String symbol, JsonNode data) {
         TickerResponse current = cache.ticker(symbol).orElse(null);
-        BigDecimal last = decimal(data, "c");
+        long eventTimeMs = data.path("E").asLong(0);
+        BigDecimal miniLast = decimal(data, "c");
+        Long latestTradeMs = lastTradeTimeMsBySymbol.get(symbol);
+        boolean keepFresherTradePrice = current != null
+            && current.lastPrice().signum() > 0
+            && latestTradeMs != null
+            && eventTimeMs > 0
+            && latestTradeMs > eventTimeMs;
+        BigDecimal last = keepFresherTradePrice ? current.lastPrice() : miniLast;
         BigDecimal open = decimal(data, "o");
+        BigDecimal miniHigh = decimal(data, "h");
+        BigDecimal miniLow = decimal(data, "l");
+        BigDecimal high = miniHigh.max(last);
+        BigDecimal low = miniLow.signum() == 0 ? last : miniLow.min(last);
         BigDecimal volume = decimal(data, "v");
         BigDecimal quoteVolume = decimal(data, "q");
         BigDecimal bid = current == null ? ZERO : current.bestBid();
@@ -559,8 +729,8 @@ public class LiveMarketDataService {
             symbol,
             last,
             open,
-            decimal(data, "h"),
-            decimal(data, "l"),
+            high,
+            low,
             volume,
             quoteVolume,
             tradeCount,
@@ -570,11 +740,11 @@ public class LiveMarketDataService {
             current == null || current.enabled(),
             now
         );
-        cache.putTicker(symbol, updated, properties.cacheTtl());
+        cache.putTickerHot(symbol, updated, properties.cacheTtl());
 
-        Instant closeTime = instant(data.path("E").asLong(0));
+        Instant closeTime = instant(eventTimeMs);
         BigDecimal change = last.subtract(open);
-        cache.putStats(symbol, new MarketStatsResponse(
+        cache.putStatsHot(symbol, new MarketStatsResponse(
             symbol,
             change,
             open.signum() == 0 ? ZERO : change.multiply(BigDecimal.valueOf(100)).divide(open, 3, RoundingMode.HALF_UP),
@@ -589,14 +759,14 @@ public class LiveMarketDataService {
             closeTime,
             now
         ), properties.cacheTtl());
-        broadcast(symbol, "TICKER", "ticker", updated);
+        markTickerDirty(symbol);
     }
 
     private void handleDepth(String symbol, JsonNode data) {
         BookState state = books.computeIfAbsent(symbol, ignored -> new BookState());
         synchronized (state) {
             if (!state.initialized) {
-                rebuildSnapshot(symbol);
+                scheduleSnapshotRebuild(symbol, state);
                 return;
             }
             long first = data.path("U").asLong(0);
@@ -606,63 +776,268 @@ public class LiveMarketDataService {
             }
             if (first > state.lastUpdateId + 1) {
                 incrementDroppedMessage();
-                rebuildSnapshot(symbol);
+                scheduleSnapshotRebuild(symbol, state);
                 return;
             }
             data.path("b").forEach(level -> applyLevel(state.bids, level));
             data.path("a").forEach(level -> applyLevel(state.asks, level));
             state.lastUpdateId = finalUpdate;
-            publishOrderBook(symbol, state);
+            dirtyOrderBooks.add(symbol);
         }
     }
 
     private void handleTrade(String symbol, JsonNode data) {
+        boolean isAgg = data.hasNonNull("a");
+        long sequence = isAgg ? data.path("a").asLong(0) : data.path("t").asLong(0);
+        String executionId = isAgg ? data.path("a").asText() : data.path("t").asText();
+        BigDecimal price = decimal(data, "p");
+        BigDecimal quantity = decimal(data, "q");
+        BigDecimal quoteQty = price.multiply(quantity);
+        long tradeTimeMs = data.path("T").asLong(0);
+        Instant tradedAt = instant(tradeTimeMs);
+
         TradeResponse trade = new TradeResponse(
-            data.path("t").asText(),
+            executionId,
             symbol,
-            decimal(data, "p"),
-            decimal(data, "q"),
-            decimal(data, "p").multiply(decimal(data, "q")),
+            price,
+            quantity,
+            quoteQty,
             data.path("m").asBoolean(false),
-            data.path("t").asLong(0),
-            instant(data.path("T").asLong(0))
+            sequence,
+            tradedAt
         );
-        List<TradeResponse> trades = new ArrayList<>(cache.trades(symbol));
-        trades.add(0, trade);
-        if (trades.size() > properties.tradeLimit()) {
-            trades = new ArrayList<>(trades.subList(0, properties.tradeLimit()));
+
+        Deque<TradeResponse> history = tradeHistoryBySymbol.computeIfAbsent(symbol, ignored -> new ArrayDeque<>());
+        synchronized (history) {
+            if (history.isEmpty()) {
+                List<TradeResponse> cached = cache.trades(symbol);
+                for (TradeResponse existing : cached) {
+                    if (history.size() >= properties.tradeLimit()) {
+                        break;
+                    }
+                    history.addLast(existing);
+                }
+            }
+            history.addFirst(trade);
+            while (history.size() > properties.tradeLimit()) {
+                history.removeLast();
+            }
+            cache.putTradesHot(symbol, List.copyOf(history), properties.cacheTtl());
         }
-        cache.putTrades(symbol, trades, properties.cacheTtl());
-        broadcast(symbol, "TRADES", "trades", trades);
+
+        Deque<TradeResponse> deltaQueue = pendingTradeDeltas.computeIfAbsent(symbol, ignored -> new ArrayDeque<>());
+        synchronized (deltaQueue) {
+            deltaQueue.addFirst(trade);
+            while (deltaQueue.size() > properties.tradeLimit()) {
+                deltaQueue.removeLast();
+            }
+        }
+
+        if (price.signum() > 0) {
+            long effectiveTradeMs = tradeTimeMs > 0 ? tradeTimeMs : System.currentTimeMillis();
+            lastTradeTimeMsBySymbol.merge(symbol, effectiveTradeMs, Math::max);
+            TickerResponse current = cache.ticker(symbol).orElse(null);
+            TickerResponse updated;
+            if (current == null) {
+                updated = new TickerResponse(
+                    symbol,
+                    price,
+                    price,
+                    price,
+                    price,
+                    quantity,
+                    quoteQty,
+                    1L,
+                    ZERO,
+                    ZERO,
+                    ZERO,
+                    true,
+                    tradedAt
+                );
+            } else {
+                BigDecimal high = current.highPrice24h().signum() == 0 ? price : current.highPrice24h().max(price);
+                BigDecimal low = current.lowPrice24h().signum() == 0 ? price : current.lowPrice24h().min(price);
+                updated = new TickerResponse(
+                    symbol,
+                    price,
+                    current.openPrice24h(),
+                    high,
+                    low,
+                    current.volume24h(),
+                    current.quoteVolume24h(),
+                    current.tradeCount24h() + 1L,
+                    current.bestBid(),
+                    current.bestAsk(),
+                    current.spread(),
+                    current.enabled(),
+                    tradedAt
+                );
+            }
+            cache.putTickerHot(symbol, updated, properties.cacheTtl());
+            markTickerDirty(symbol);
+        }
     }
 
     private void handleKline(String symbol, JsonNode data) {
         CandleResponse candle = toStreamCandle(symbol, data);
-        List<CandleResponse> candles = new ArrayList<>(cache.candles(symbol, candle.interval()));
-        candles.removeIf(existing -> existing.openTime().equals(candle.openTime()));
-        candles.add(candle);
-        candles.sort(Comparator.comparing(CandleResponse::openTime));
-        if (candles.size() > properties.candleLimit()) {
-            candles = new ArrayList<>(candles.subList(candles.size() - properties.candleLimit(), candles.size()));
+        NavigableMap<Instant, CandleResponse> candleMap = streamCandlesBySymbol.computeIfAbsent(symbol, ignored -> new TreeMap<>());
+        List<CandleResponse> snapshot;
+        synchronized (candleMap) {
+            if (candleMap.isEmpty()) {
+                for (CandleResponse existing : cache.candles(symbol, candle.interval())) {
+                    candleMap.put(existing.openTime(), existing);
+                }
+            }
+            candleMap.put(candle.openTime(), candle);
+            trimCandles(candleMap);
+            snapshot = List.copyOf(candleMap.values());
         }
-        cache.putCandles(symbol, candle.interval(), candles, properties.cacheTtl());
-        broadcast(symbol, "CANDLES", "candles", candles);
+        cache.putCandlesHot(symbol, candle.interval(), snapshot, properties.cacheTtl());
+        pendingCandles.put(symbol, candle);
     }
 
-    private void publishOrderBook(String symbol, BookState state) {
-        OrderBookResponse response = new OrderBookResponse(
+    private void trimCandles(NavigableMap<Instant, CandleResponse> candleMap) {
+        while (candleMap.size() > properties.candleLimit()) {
+            candleMap.pollFirstEntry();
+        }
+    }
+
+    private void safeFlushTick() {
+        try {
+            long nowMs = System.currentTimeMillis();
+            boolean flushBook = nowMs - lastOrderBookFlushMs >= properties.orderBookBroadcastIntervalMs();
+            boolean flushAllTickers = nowMs - lastAllTickersFlushMs >= properties.allTickersBroadcastIntervalMs();
+            flushBroadcasts(flushBook, flushAllTickers);
+            if (flushBook) {
+                lastOrderBookFlushMs = nowMs;
+            }
+            if (flushAllTickers) {
+                lastAllTickersFlushMs = nowMs;
+            }
+        } catch (Exception exception) {
+            log.warn("Error while flushing coalesced market-data broadcasts", exception);
+        }
+    }
+
+    /** Coalesced broadcast flush. Package-private so unit tests can invoke deterministically. */
+    void flushBroadcasts(boolean includeOrderBooks, boolean includeAllTickers) {
+        if (!dirtyTickers.isEmpty()) {
+            List<String> symbols = drainSet(dirtyTickers);
+            for (String symbol : symbols) {
+                cache.ticker(symbol).ifPresent(ticker -> broadcast(symbol, "TICKER", "ticker", ticker));
+            }
+        }
+
+        if (!pendingTradeDeltas.isEmpty()) {
+            pendingTradeDeltas.forEach((symbol, queue) -> {
+                List<TradeResponse> delta;
+                synchronized (queue) {
+                    if (queue.isEmpty()) {
+                        return;
+                    }
+                    delta = List.copyOf(queue);
+                    queue.clear();
+                }
+                broadcast(symbol, "TRADES", "trade_delta", delta);
+            });
+        }
+
+        if (!pendingCandles.isEmpty()) {
+            List<String> candleSymbols = new ArrayList<>(pendingCandles.keySet());
+            for (String symbol : candleSymbols) {
+                CandleResponse candle = pendingCandles.remove(symbol);
+                if (candle != null) {
+                    broadcast(symbol, "CANDLES", "candle", candle);
+                }
+            }
+        }
+
+        if (includeOrderBooks && !dirtyOrderBooks.isEmpty()) {
+            List<String> bookSymbols = drainSet(dirtyOrderBooks);
+            for (String symbol : bookSymbols) {
+                BookState state = books.get(symbol);
+                if (state == null) {
+                    continue;
+                }
+                OrderBookResponse full;
+                synchronized (state) {
+                    if (!state.initialized) {
+                        continue;
+                    }
+                    full = buildOrderBook(symbol, state, properties.orderBookLimit());
+                }
+                cache.putOrderBookHot(symbol, full, properties.cacheTtl());
+                if (webSocketHandler.hasSubscribers(symbol + "/ORDERBOOK")) {
+                    broadcast(symbol, "ORDERBOOK", "orderbook", sliceOrderBook(full, properties.orderBookBroadcastDepth()));
+                }
+            }
+        }
+
+        if (includeAllTickers && !dirtyAllTickers.isEmpty()) {
+            List<String> symbols = drainSet(dirtyAllTickers);
+            if (webSocketHandler.hasSubscribers("ALL/TICKERS")) {
+                List<TickerResponse> batch = new ArrayList<>(symbols.size());
+                for (String symbol : symbols) {
+                    cache.ticker(symbol).ifPresent(batch::add);
+                }
+                if (!batch.isEmpty()) {
+                    webSocketHandler.broadcast("ALL/TICKERS", "tickers", batch);
+                }
+            }
+        }
+    }
+
+    private static List<String> drainSet(Set<String> dirty) {
+        List<String> snapshot = new ArrayList<>(dirty);
+        dirty.removeAll(snapshot);
+        return snapshot;
+    }
+
+    private void markTickerDirty(String symbol) {
+        dirtyTickers.add(symbol);
+        dirtyAllTickers.add(symbol);
+    }
+
+    private void publishOrderBookImmediate(String symbol, BookState state) {
+        OrderBookResponse full = buildOrderBook(symbol, state, properties.orderBookLimit());
+        cache.putOrderBookHot(symbol, full, properties.cacheTtl());
+        if (webSocketHandler.hasSubscribers(symbol + "/ORDERBOOK")) {
+            broadcast(symbol, "ORDERBOOK", "orderbook", sliceOrderBook(full, properties.orderBookBroadcastDepth()));
+        }
+    }
+
+    private OrderBookResponse buildOrderBook(String symbol, BookState state, int limit) {
+        return new OrderBookResponse(
             symbol,
             state.lastUpdateId,
-            levels(state.bids, properties.orderBookLimit(), state.lastUpdateId),
-            levels(state.asks, properties.orderBookLimit(), state.lastUpdateId),
+            levels(state.bids, limit, state.lastUpdateId),
+            levels(state.asks, limit, state.lastUpdateId),
             Instant.now()
         );
-        cache.putOrderBook(symbol, response, properties.cacheTtl());
-        broadcast(symbol, "ORDERBOOK", "orderbook", response);
     }
 
-    private void rebuildSnapshot(String symbol) {
-        refreshDepth(symbol, true);
+    private static OrderBookResponse sliceOrderBook(OrderBookResponse full, int depth) {
+        if (full.bids().size() <= depth && full.asks().size() <= depth) {
+            return full;
+        }
+        List<BookOrderView> bids = full.bids().size() <= depth ? full.bids() : List.copyOf(full.bids().subList(0, depth));
+        List<BookOrderView> asks = full.asks().size() <= depth ? full.asks() : List.copyOf(full.asks().subList(0, depth));
+        return new OrderBookResponse(full.marketSymbol(), full.lastUpdateId(), bids, asks, full.updatedAt());
+    }
+
+    private void scheduleSnapshotRebuild(String symbol, BookState state) {
+        if (!state.rebuilding.compareAndSet(false, true)) {
+            return;
+        }
+        refreshExecutor.execute(() -> {
+            try {
+                refreshDepth(symbol, true);
+            } catch (RuntimeException exception) {
+                log.warn("Unable to rebuild order book snapshot for {}", symbol, exception);
+            } finally {
+                state.rebuilding.set(false);
+            }
+        });
     }
 
     private void incrementDroppedMessage() {
@@ -675,7 +1050,7 @@ public class LiveMarketDataService {
     }
 
     private void publishStatus() {
-        cache.putStatus(currentStatus(), properties.cacheTtl());
+        cache.putStatusHot(currentStatus(), properties.cacheTtl());
     }
 
     private StreamStatusResponse currentStatus() {
@@ -822,6 +1197,10 @@ public class LiveMarketDataService {
     @PreDestroy
     public void stop() {
         connected.set(false);
+        ScheduledFuture<?> task = broadcastTask;
+        if (task != null) {
+            task.cancel(false);
+        }
         WebSocketSession session = streamSession;
         if (session != null && session.isOpen()) {
             try {
@@ -830,6 +1209,7 @@ public class LiveMarketDataService {
                 log.debug("Unable to close Binance market stream cleanly", exception);
             }
         }
+        broadcastExecutor.shutdownNow();
         reconnectExecutor.shutdownNow();
         refreshExecutor.shutdownNow();
     }
@@ -858,8 +1238,9 @@ public class LiveMarketDataService {
     }
 
     private static final class BookState {
-        private final NavigableMap<BigDecimal, BigDecimal> bids = new java.util.TreeMap<>(Comparator.reverseOrder());
-        private final NavigableMap<BigDecimal, BigDecimal> asks = new java.util.TreeMap<>();
+        private final NavigableMap<BigDecimal, BigDecimal> bids = new TreeMap<>(Comparator.reverseOrder());
+        private final NavigableMap<BigDecimal, BigDecimal> asks = new TreeMap<>();
+        private final AtomicBoolean rebuilding = new AtomicBoolean(false);
         private boolean initialized;
         private long lastUpdateId;
     }

@@ -33,6 +33,7 @@ public class WebSocketConfiguration implements WebSocketConfigurer {
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(
                 handler,
+                "/ws/markets/stream",
                 "/ws/markets/{symbol}/trades",
                 "/ws/markets/{symbol}/orderbook",
                 "/ws/markets/{symbol}/ticker",

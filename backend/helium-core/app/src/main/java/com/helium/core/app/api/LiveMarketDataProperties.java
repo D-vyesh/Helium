@@ -3,6 +3,7 @@ package com.helium.core.app.api;
 import java.time.Duration;
 import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 @ConfigurationProperties(prefix = "helium.market-data.live")
 public record LiveMarketDataProperties(
@@ -17,8 +18,13 @@ public record LiveMarketDataProperties(
     int orderBookLimit,
     int tradeLimit,
     int candleLimit,
-    Duration historicalCandleTtl
+    Duration historicalCandleTtl,
+    long broadcastIntervalMs,
+    long orderBookBroadcastIntervalMs,
+    long allTickersBroadcastIntervalMs,
+    int orderBookBroadcastDepth
 ) {
+    @ConstructorBinding
     public LiveMarketDataProperties {
         if (restBaseUrl == null || restBaseUrl.isBlank()) {
             restBaseUrl = "https://api.binance.com";
@@ -40,5 +46,49 @@ public record LiveMarketDataProperties(
         historicalCandleTtl = historicalCandleTtl == null || historicalCandleTtl.isNegative() || historicalCandleTtl.isZero()
             ? Duration.ofSeconds(30)
             : historicalCandleTtl;
+        broadcastIntervalMs = broadcastIntervalMs <= 0 ? 50L : Math.max(16L, Math.min(broadcastIntervalMs, 1000L));
+        orderBookBroadcastIntervalMs = orderBookBroadcastIntervalMs <= 0
+            ? 100L
+            : Math.max(50L, Math.min(orderBookBroadcastIntervalMs, 1000L));
+        allTickersBroadcastIntervalMs = allTickersBroadcastIntervalMs <= 0
+            ? 250L
+            : Math.max(100L, Math.min(allTickersBroadcastIntervalMs, 2000L));
+        orderBookBroadcastDepth = orderBookBroadcastDepth <= 0
+            ? 25
+            : Math.min(orderBookBroadcastDepth, orderBookLimit);
+    }
+
+    public LiveMarketDataProperties(
+        boolean enabled,
+        String restBaseUrl,
+        String websocketBaseUrl,
+        List<String> symbols,
+        Duration restTimeout,
+        Duration reconnectInitialDelay,
+        Duration reconnectMaxDelay,
+        Duration cacheTtl,
+        int orderBookLimit,
+        int tradeLimit,
+        int candleLimit,
+        Duration historicalCandleTtl
+    ) {
+        this(
+            enabled,
+            restBaseUrl,
+            websocketBaseUrl,
+            symbols,
+            restTimeout,
+            reconnectInitialDelay,
+            reconnectMaxDelay,
+            cacheTtl,
+            orderBookLimit,
+            tradeLimit,
+            candleLimit,
+            historicalCandleTtl,
+            50L,
+            100L,
+            250L,
+            25
+        );
     }
 }

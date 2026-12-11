@@ -12,14 +12,13 @@ import { PriceChange, Sparkline, Stat } from "@/components/ui/stat";
 import { EmptyState, ErrorState } from "@/components/ui/state";
 import { DataTable } from "@/components/ui/table";
 import { Tooltip } from "@/components/ui/tooltip";
-import { pairLabel } from "@/features/market-data/hooks";
+import { changePercent, pairLabel, useTickers } from "@/features/market-data/hooks";
 import { OPEN_STATUSES, OpenOrdersTable, TradeHistoryTable } from "@/features/trading/components/trading-panels";
 import { heliumApi } from "@/lib/api/client";
-import type { ActivityItem, DashboardMarketCard, DashboardResponse, DepositRecord, PortfolioAsset, WithdrawalRecord } from "@/lib/api/types";
+import type { ActivityItem, DashboardMarketCard, DashboardResponse, DepositRecord, PortfolioAsset, TickerResponse, WithdrawalRecord } from "@/lib/api/types";
 import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils/cn";
 import { formatAmount, formatPrice, formatUsd, humanize, shortDate } from "@/lib/utils/format";
-import { useMarketStream } from "@/lib/ws/market-stream";
 import { useTradingStream } from "@/lib/ws/trading-stream";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -36,7 +35,7 @@ import {
   type LucideIcon
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 const PENDING_WITHDRAWAL_STATUSES = new Set([
   "REQUESTED",
@@ -53,7 +52,7 @@ const PENDING_DEPOSIT_STATUSES = new Set(["DETECTED", "CONFIRMED"]);
 
 export function ExchangeDashboard() {
   const queryClient = useQueryClient();
-  const dashboardQuery = useQuery({ queryKey: queryKeys.dashboard, queryFn: heliumApi.dashboard });
+  const dashboardQuery = useQuery({ queryKey: queryKeys.dashboard, queryFn: heliumApi.dashboard, refetchInterval: 30_000 });
   const ordersQuery = useQuery({ queryKey: queryKeys.openOrders, queryFn: heliumApi.openOrders });
 
   const refreshDashboard = useCallback(() => {
@@ -68,6 +67,15 @@ export function ExchangeDashboard() {
     }
   });
 
+  const liveSymbols = useMemo(() => {
+    if (!dashboardQuery.data) return [];
+    const unique = new Set<string>();
+    for (const item of dashboardQuery.data.watchlist) unique.add(item.marketSymbol);
+    for (const market of dashboardQuery.data.markets) unique.add(market.marketSymbol);
+    return [...unique];
+  }, [dashboardQuery.data]);
+  const liveTickers = useTickers(liveSymbols, 15_000);
+
   if (dashboardQuery.isLoading) return <DashboardSkeleton />;
   if (dashboardQuery.isError || !dashboardQuery.data) {
     return <ErrorState error={dashboardQuery.error} onRetry={() => void dashboardQuery.refetch()} title="Your overview didn't load" />;
@@ -77,15 +85,14 @@ export function ExchangeDashboard() {
 
   return (
     <div className="space-y-5">
-      <DashboardRealtimeBridge onMarketEvent={refreshDashboard} symbols={dashboard.watchlist.map((item) => item.marketSymbol)} />
       <PortfolioHero dashboard={dashboard} openOrders={ordersQuery.data ? openOrderCount : null} />
 
       <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
         <HoldingsCard assets={dashboard.portfolio.assets} />
-        <WatchlistCard dashboard={dashboard} />
+        <WatchlistCard dashboard={dashboard} liveTickers={liveTickers.bySymbol} />
       </section>
 
-      <MarketsStrip markets={dashboard.markets} />
+      <MarketsStrip liveTickers={liveTickers.bySymbol} markets={dashboard.markets} />
 
       <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card>
@@ -278,7 +285,7 @@ function SignedUsd({ value }: Readonly<{ value: number | null }>) {
 
 /* ---- Watchlist ----------------------------------------------------------- */
 
-function WatchlistCard({ dashboard }: Readonly<{ dashboard: DashboardResponse }>) {
+function WatchlistCard({ dashboard, liveTickers }: Readonly<{ dashboard: DashboardResponse; liveTickers: Map<string, TickerResponse> }>) {
   const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
@@ -331,39 +338,44 @@ function WatchlistCard({ dashboard }: Readonly<{ dashboard: DashboardResponse }>
         <EmptyState detail="Add the markets you check most so their prices are here when you sign in." framed={false} title="Your watchlist is empty" />
       ) : (
         <ul className="divide-y divide-border/50">
-          {items.map((item) => (
-            <li className="group flex items-center gap-3 px-4 py-3" key={item.marketSymbol}>
-              <Link className="flex min-w-0 flex-1 items-center gap-3 rounded-sm" href={`/trade?symbol=${item.marketSymbol}`}>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5 text-sm font-medium text-pearl">
-                    {pairLabel(item.marketSymbol, item.market)}
-                    {item.pinned ? <Pin aria-label="Pinned" className="h-3 w-3 text-mist" /> : null}
+          {items.map((item) => {
+            const live = liveTickers.get(item.marketSymbol.toUpperCase());
+            const livePrice = live?.lastPrice ?? item.market?.currentPrice;
+            const liveChange = live ? changePercent(live) : item.market?.priceChangePercent24h;
+            return (
+              <li className="group flex items-center gap-3 px-4 py-3" key={item.marketSymbol}>
+                <Link className="flex min-w-0 flex-1 items-center gap-3 rounded-sm" href={`/trade?symbol=${item.marketSymbol}`}>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5 text-sm font-medium text-pearl">
+                      {pairLabel(item.marketSymbol, item.market)}
+                      {item.pinned ? <Pin aria-label="Pinned" className="h-3 w-3 text-mist" /> : null}
+                    </span>
+                    <span className="num mt-0.5 block text-xs text-mist">{formatPrice(livePrice)}</span>
                   </span>
-                  <span className="num mt-0.5 block text-xs text-mist">{formatPrice(item.market?.currentPrice)}</span>
-                </span>
-                <Sparkline className="h-7 w-16 shrink-0" values={item.market?.miniChart.slice(-36) ?? []} />
-                <PriceChange className="w-16 shrink-0 justify-end text-sm" value={item.market?.priceChangePercent24h} />
-              </Link>
-              <div className="flex shrink-0 gap-0.5 opacity-100 transition sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
-                <Tooltip label={item.pinned ? "Unpin" : "Pin to top"}>
-                  <Button
-                    aria-label={item.pinned ? `Unpin ${item.marketSymbol}` : `Pin ${item.marketSymbol}`}
-                    disabled={upsert.isPending}
-                    onClick={() => upsert.mutate({ marketSymbol: item.marketSymbol, pinned: !item.pinned, sortOrder: item.sortOrder })}
-                    size="icon"
-                    variant="ghost"
-                  >
-                    {item.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-                  </Button>
-                </Tooltip>
-                <Tooltip label="Remove">
-                  <Button aria-label={`Remove ${item.marketSymbol}`} disabled={remove.isPending} onClick={() => remove.mutate(item.marketSymbol)} size="icon" variant="ghost">
-                    <X aria-hidden />
-                  </Button>
-                </Tooltip>
-              </div>
-            </li>
-          ))}
+                  <Sparkline className="h-7 w-16 shrink-0" values={item.market?.miniChart.slice(-36) ?? []} />
+                  <PriceChange className="w-16 shrink-0 justify-end text-sm" value={liveChange} />
+                </Link>
+                <div className="flex shrink-0 gap-0.5 opacity-100 transition sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+                  <Tooltip label={item.pinned ? "Unpin" : "Pin to top"}>
+                    <Button
+                      aria-label={item.pinned ? `Unpin ${item.marketSymbol}` : `Pin ${item.marketSymbol}`}
+                      disabled={upsert.isPending}
+                      onClick={() => upsert.mutate({ marketSymbol: item.marketSymbol, pinned: !item.pinned, sortOrder: item.sortOrder })}
+                      size="icon"
+                      variant="ghost"
+                    >
+                      {item.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+                    </Button>
+                  </Tooltip>
+                  <Tooltip label="Remove">
+                    <Button aria-label={`Remove ${item.marketSymbol}`} disabled={remove.isPending} onClick={() => remove.mutate(item.marketSymbol)} size="icon" variant="ghost">
+                      <X aria-hidden />
+                    </Button>
+                  </Tooltip>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </Card>
@@ -372,7 +384,7 @@ function WatchlistCard({ dashboard }: Readonly<{ dashboard: DashboardResponse }>
 
 /* ---- Markets strip ------------------------------------------------------- */
 
-function MarketsStrip({ markets }: Readonly<{ markets: DashboardMarketCard[] }>) {
+function MarketsStrip({ markets, liveTickers }: Readonly<{ markets: DashboardMarketCard[]; liveTickers: Map<string, TickerResponse> }>) {
   const shown = [...markets].sort((left, right) => (right.quoteVolume24h ?? 0) - (left.quoteVolume24h ?? 0)).slice(0, 4);
   if (!shown.length) return null;
   return (
@@ -386,27 +398,34 @@ function MarketsStrip({ markets }: Readonly<{ markets: DashboardMarketCard[] }>)
         </Link>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {shown.map((market) => (
-          <Link
-            className="panel group block rounded-lg p-4 transition hover:border-mist/30 focus-visible:outline-offset-2"
-            href={`/trade?symbol=${market.marketSymbol}`}
-            key={market.marketSymbol}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <AssetMark asset={market.baseAsset} className="h-7 w-7 text-[0.625rem]" />
-                <span className="text-sm font-medium text-pearl">{pairLabel(market.marketSymbol, market)}</span>
+        {shown.map((market) => {
+          const live = liveTickers.get(market.marketSymbol.toUpperCase());
+          const currentPrice = live?.lastPrice ?? market.currentPrice;
+          const change = live ? changePercent(live) : market.priceChangePercent24h;
+          const low24h = live?.lowPrice24h ?? market.lowPrice24h;
+          const high24h = live?.highPrice24h ?? market.highPrice24h;
+          return (
+            <Link
+              className="panel group block rounded-lg p-4 transition hover:border-mist/30 focus-visible:outline-offset-2"
+              href={`/trade?symbol=${market.marketSymbol}`}
+              key={market.marketSymbol}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <AssetMark asset={market.baseAsset} className="h-7 w-7 text-[0.625rem]" />
+                  <span className="text-sm font-medium text-pearl">{pairLabel(market.marketSymbol, market)}</span>
+                </div>
+                <PriceChange className="text-sm" value={change} />
               </div>
-              <PriceChange className="text-sm" value={market.priceChangePercent24h} />
-            </div>
-            <p className="num mt-3 text-lg font-semibold tracking-[-0.01em] text-pearl">{formatPrice(market.currentPrice)}</p>
-            <Sparkline className="mt-2 h-10 w-full" values={market.miniChart} />
-            <p className="num mt-2 flex justify-between text-xs text-mist">
-              <span>L {formatPrice(market.lowPrice24h)}</span>
-              <span>H {formatPrice(market.highPrice24h)}</span>
-            </p>
-          </Link>
-        ))}
+              <p className="num mt-3 text-lg font-semibold tracking-[-0.01em] text-pearl">{formatPrice(currentPrice)}</p>
+              <Sparkline className="mt-2 h-10 w-full" values={market.miniChart} />
+              <p className="num mt-2 flex justify-between text-xs text-mist">
+                <span>L {formatPrice(low24h)}</span>
+                <span>H {formatPrice(high24h)}</span>
+              </p>
+            </Link>
+          );
+        })}
       </div>
     </section>
   );
@@ -521,37 +540,6 @@ function TransfersCard() {
       )}
     </Card>
   );
-}
-
-/* ---- Live refresh -------------------------------------------------------- */
-
-function DashboardRealtimeBridge({ symbols, onMarketEvent }: Readonly<{ symbols: string[]; onMarketEvent: () => void }>) {
-  return (
-    <>
-      {symbols.map((symbol) => (
-        <MarketStreamBridge key={symbol} onMarketEvent={onMarketEvent} symbol={symbol} />
-      ))}
-    </>
-  );
-}
-
-function MarketStreamBridge({ symbol, onMarketEvent }: Readonly<{ symbol: string; onMarketEvent: () => void }>) {
-  // Tickers arrive every second; the overview only needs a refresh every few.
-  const throttled = useThrottled(onMarketEvent, 5000);
-  useMarketStream(symbol, "ticker", (event) => {
-    if (event.type === "ticker") throttled();
-  });
-  return null;
-}
-
-function useThrottled(callback: () => void, intervalMs: number) {
-  const last = useRef(0);
-  return useCallback(() => {
-    const now = Date.now();
-    if (now - last.current < intervalMs) return;
-    last.current = now;
-    callback();
-  }, [callback, intervalMs]);
 }
 
 function DashboardSkeleton() {

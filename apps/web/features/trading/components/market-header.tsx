@@ -15,19 +15,53 @@ import * as Popover from "@radix-ui/react-popover";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Star } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export function MarketHeader({ symbol, market }: Readonly<{ symbol: string; market: MarketView | undefined }>) {
   const ticker = useLiveTicker(symbol);
   const data = ticker.data;
   const last = data?.lastPrice;
-
-  const previous = useRef<number | undefined>(undefined);
-  const tick = last !== undefined && previous.current !== undefined && last !== previous.current ? (last > previous.current ? "up" : "down") : null;
-  previous.current = last;
+  const tick = ticker.tickDirection;
 
   const change = changePercent(data);
   const live = ticker.streamStatus === "connected";
+
+  // Keep the browser tab title synced with the live price (throttled to ~500ms).
+  const lastTitleUpdateRef = useRef(0);
+  useEffect(() => {
+    if (last === undefined) return;
+    const now = Date.now();
+    const pair = pairLabel(symbol, market);
+    const apply = () => {
+      lastTitleUpdateRef.current = Date.now();
+      document.title = `${formatPrice(last)} | ${pair} | Helium`;
+    };
+    const elapsed = now - lastTitleUpdateRef.current;
+    if (elapsed >= 500) {
+      apply();
+      return;
+    }
+    const timer = window.setTimeout(apply, 500 - elapsed);
+    return () => window.clearTimeout(timer);
+  }, [last, symbol, market]);
+
+  useEffect(() => {
+    const previousTitle = document.title;
+    return () => {
+      document.title = previousTitle;
+    };
+  }, []);
+
+  const priceTone =
+    tick === "up"
+      ? "text-buy"
+      : tick === "down"
+        ? "text-sell"
+        : change === null
+          ? "text-pearl"
+          : change >= 0
+            ? "text-buy"
+            : "text-sell";
 
   return (
     <div className="panel flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg px-3 py-2.5 sm:flex-nowrap sm:overflow-x-auto sm:px-4">
@@ -36,11 +70,9 @@ export function MarketHeader({ symbol, market }: Readonly<{ symbol: string; mark
       <MarketSwitcher market={market} symbol={symbol} />
       <div className="flex shrink-0 items-baseline gap-2.5">
         <span
-          className={cn("num text-lg font-semibold tracking-[-0.01em] sm:text-xl", change === null ? "text-pearl" : change >= 0 ? "text-buy" : "text-sell")}
+          className={cn("num text-lg font-semibold tracking-[-0.01em] transition-colors duration-150 sm:text-xl", priceTone)}
         >
-          <span className={cn("rounded-sm", tick === "up" && "motion-safe:animate-tick-up", tick === "down" && "motion-safe:animate-tick-down")} key={last}>
-            {formatPrice(last)}
-          </span>
+          {formatPrice(last)}
         </span>
         <PriceChange className="text-sm" value={change} />
       </div>

@@ -190,6 +190,10 @@ helium:
       candle-limit: ${HELIUM_MARKET_DATA_CANDLE_LIMIT:240}
       # How long on-demand (non-1m or large-limit) candle fetches from Binance are cached.
       historical-candle-ttl: ${HELIUM_MARKET_DATA_HISTORICAL_CANDLE_TTL:30s}
+      broadcast-interval-ms: ${HELIUM_MARKET_DATA_BROADCAST_INTERVAL_MS:50}
+      order-book-broadcast-interval-ms: ${HELIUM_MARKET_DATA_ORDER_BOOK_BROADCAST_INTERVAL_MS:100}
+      all-tickers-broadcast-interval-ms: ${HELIUM_MARKET_DATA_ALL_TICKERS_BROADCAST_INTERVAL_MS:250}
+      order-book-broadcast-depth: ${HELIUM_MARKET_DATA_ORDER_BOOK_BROADCAST_DEPTH:25}
   trading:
     circuit-breaker:
       enabled: ${HELIUM_CIRCUIT_BREAKER_ENABLED:true}
