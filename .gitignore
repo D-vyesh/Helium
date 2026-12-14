@@ -49,3 +49,6 @@ playwright-report/
 *.tfvars
 kubeconfig*.yaml
 .kube-*.yaml
+
+*todo*
+docs/assets/screenshots

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="HELIUM — spot crypto exchange">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070b16"/>
+      <stop offset="0.55" stop-color="#0c1426"/>
+      <stop offset="1" stop-color="#101a33"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.5" r="0.55">
+      <stop offset="0" stop-color="#f5c542" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#f5c542" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="0.25" stop-color="#fff" stop-opacity="1"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.15"/>
+    </linearGradient>
+    <mask id="lineMask"><rect x="700" y="40" width="520" height="280" fill="url(#fade)"/></mask>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity="0.035"/>
+    </pattern>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+  </defs>
+
+  <rect width="1280" height="360" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="360" rx="24" fill="url(#grid)"/>
+  <rect width="1280" height="360" rx="24" fill="url(#glow)"/>
+
+  <!-- Helium emission spectrum (nm → x) -->
+  <g mask="url(#lineMask)">
+    <g filter="url(#soft)" opacity="0.7">
+      <rect x="742" y="60" width="6" height="240" fill="#6b5bff"/>
+      <rect x="796" y="60" width="6" height="240" fill="#3d8bff"/>
+      <rect x="844" y="60" width="6" height="240" fill="#22d3c5"/>
+      <rect x="866" y="60" width="6" height="240" fill="#34d399"/>
+      <rect x="1062" y="60" width="10" height="240" fill="#f5c542"/>
+      <rect x="1152" y="60" width="6" height="240" fill="#ff5a5f"/>
+      <rect x="1196" y="60" width="6" height="240" fill="#c2273a"/>
+    </g>
+    <rect x="744" y="60" width="2" height="240" fill="#8b7dff"/>
+    <rect x="798" y="60" width="2" height="240" fill="#5aa2ff"/>
+    <rect x="846" y="60" width="2" height="240" fill="#45e3d6"/>
+    <rect x="868" y="60" width="2" height="240" fill="#5eeaa8"/>
+    <rect x="1065" y="60" width="4" height="240" fill="#ffd866">
+      <animate attributeName="opacity" values="1;0.65;1" dur="3.2s" repeatCount="indefinite"/>
+    </rect>
+    <rect x="1154" y="60" width="2" height="240" fill="#ff7a7e"/>
+    <rect x="1198" y="60" width="2" height="240" fill="#e0415a"/>
+  </g>
+  <text x="1067" y="330" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#f5c542" fill-opacity="0.85">587.6 nm</text>
+
+  <!-- Wordmark -->
+  <g font-family="'IBM Plex Sans', 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <text x="80" y="150" font-size="86" font-weight="700" letter-spacing="10" fill="#eef2fb">HELIUM</text>
+    <text x="84" y="196" font-size="24" font-weight="500" fill="#a9b4cc">Spot crypto trading with every balance accounted for.</text>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7d8aa8">
+      <text x="84" y="262">matching engine · double-entry ledger · multi-chain custody</text>
+      <text x="84" y="288">Java 21 · Spring Boot 3.5 · Next.js 15 · PostgreSQL 16 · Kubernetes</text>
+    </g>
+  </g>
+</svg>
