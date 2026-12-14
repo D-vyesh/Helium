@@ -1,6 +1,7 @@
 package com.helium.core.wallet;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.helium.core.app.HeliumCoreApplication;
@@ -35,6 +36,8 @@ import com.helium.core.wallet.application.WithdrawalView;
 import com.helium.core.wallet.domain.DepositStatus;
 import com.helium.core.wallet.domain.WalletValidationException;
 import com.helium.core.wallet.domain.WithdrawalStatus;
+import com.helium.core.wallet.infrastructure.DepositAddressPoolRepository;
+import com.helium.core.wallet.infrastructure.HdWalletChainRepository;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +57,7 @@ import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -76,6 +80,15 @@ class WalletPostgresIntegrationTest {
 
     @Autowired
     private AssetPort assetPort;
+
+    @Autowired
+    private HdWalletChainRepository hdWalletChainRepository;
+
+    @Autowired
+    private DepositAddressPoolRepository depositAddressPoolRepository;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @Autowired
     private AddressPort addressPort;
@@ -138,6 +151,18 @@ class WalletPostgresIntegrationTest {
     @AfterEach
     void clearSecurityContext() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void depositAddressAllocationQueriesBindNamedParameters() {
+        // Regression: these queries use ":networkCode" and once failed at runtime with
+        // "For queries with named parameters you need to provide names for method parameters",
+        // which broke "Create BTC address" (and ETH/SOL) in the deposit page.
+        transactionTemplate.executeWithoutResult(status -> {
+            assertThatCode(() -> hdWalletChainRepository.findByNetworkCodeForUpdate("BTC")).doesNotThrowAnyException();
+            assertThatCode(() -> hdWalletChainRepository.findByNetworkCodeForUpdate("ETH")).doesNotThrowAnyException();
+            assertThatCode(() -> depositAddressPoolRepository.claimNextAvailable("SOL")).doesNotThrowAnyException();
+        });
     }
 
     @Test

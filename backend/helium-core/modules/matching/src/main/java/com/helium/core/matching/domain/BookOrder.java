@@ -76,9 +76,13 @@ public class BookOrder {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    // Nullable on purpose: the id is assigned by the caller, so Spring Data can only tell a new
+    // order from a stored one by a null version. With a primitive it would merge() new orders,
+    // leaving the in-memory taker detached and stale, and a later save (e.g. cancelling an
+    // IOC/MARKET remainder after a fill) would fail with an optimistic-locking error.
     @Version
     @Column(name = "version", nullable = false)
-    private long version;
+    private Long version;
 
     protected BookOrder() {
     }

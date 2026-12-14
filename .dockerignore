@@ -1,6 +1,7 @@
 .git
 .gradle
 node_modules
+**/node_modules
 apps/web/.next
 apps/web/.next-mock
 backend/helium-core/.gradle

@@ -2,7 +2,10 @@ FROM node:22-alpine AS deps
 WORKDIR /workspace
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
-RUN npm ci
+# npm hoists most packages to the root node_modules, but keeps some inside the workspace
+# (e.g. @vercel/analytics in apps/web/node_modules). Make sure that folder always exists so
+# the build stage can copy it.
+RUN npm ci && mkdir -p apps/web/node_modules
 
 FROM node:22-alpine AS build
 WORKDIR /workspace
@@ -17,6 +20,7 @@ ENV NEXT_PUBLIC_APP_NAME=$NEXT_PUBLIC_APP_NAME \
 COPY --from=deps /workspace/node_modules ./node_modules
 COPY package.json package-lock.json ./
 COPY apps/web ./apps/web
+COPY --from=deps /workspace/apps/web/node_modules ./apps/web/node_modules
 RUN npm --workspace apps/web run build
 
 FROM node:22-alpine

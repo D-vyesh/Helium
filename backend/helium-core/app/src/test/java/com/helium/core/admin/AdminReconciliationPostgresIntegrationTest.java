@@ -228,14 +228,16 @@ class AdminReconciliationPostgresIntegrationTest {
                 withdrawal_enabled,
                 minimum_withdrawal,
                 withdrawal_fee,
+                network_family,
                 created_at,
                 updated_at
             )
-            values (?, ?, ?, 1, true, true, 0, 0, now(), now())
+            values (?, ?, ?, 1, true, true, 0, 0, ?, now(), now())
             """,
             networkCode,
             assetCode,
-            networkCode
+            networkCode,
+            assetCode
         );
     }
 

@@ -30,6 +30,13 @@ subprojects {
         }
     }
 
+    // Keep method parameter names in bytecode. Spring Data binds ":name" query
+    // parameters (and Spring MVC binds @PathVariable/@RequestParam) by these names.
+    // The Spring Boot plugin adds this only to :app, so modules need it here.
+    tasks.withType<JavaCompile>().configureEach {
+        options.compilerArgs.add("-parameters")
+    }
+
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
         val path = System.getenv("PATH")
