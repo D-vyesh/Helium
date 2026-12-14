@@ -51,4 +51,4 @@ kubeconfig*.yaml
 .kube-*.yaml
 
 *todo*
-docs/assets/screenshots
+# docs/assets/screenshots
