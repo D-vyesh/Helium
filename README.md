@@ -4,23 +4,22 @@
 
 <img src="docs/assets/banner.svg" alt="HELIUM — spot crypto trading with every balance accounted for" width="100%" />
 
-<h3>A crypto exchange built the way real exchanges are built.</h3>
+<h3>A full-stack cryptocurrency exchange, built the way real exchanges are built.</h3>
 
 <p>
-A price-time-priority matching engine · a double-entry ledger as the single source of truth ·<br/>
-real Bitcoin, Ethereum and Solana custody behind pluggable signers · and the production plumbing around it.
+Matching engine · double-entry ledger · Bitcoin, Ethereum and Solana custody · two-factor authentication ·<br/>
+real-time WebSocket market data · Kubernetes autoscaling · Terraform on AWS
 </p>
 
 <p>
 <a href="https://helium.divyesh.site"><img src="https://img.shields.io/badge/▶_Live_demo-helium.divyesh.site-f5c542?style=for-the-badge&labelColor=0c1426" alt="Live demo" /></a>
-<a href="#-quick-start"><img src="https://img.shields.io/badge/Run_it_locally-30_seconds-34d399?style=for-the-badge&labelColor=0c1426" alt="Run it locally" /></a>
-<a href="#%EF%B8%8F-architecture"><img src="https://img.shields.io/badge/Architecture-deep_dive-5aa2ff?style=for-the-badge&labelColor=0c1426" alt="Architecture" /></a>
+<a href="#architecture"><img src="https://img.shields.io/badge/Architecture-deep_dive-5aa2ff?style=for-the-badge&labelColor=0c1426" alt="Architecture" /></a>
+<a href="#quick-start"><img src="https://img.shields.io/badge/Run_it-locally-34d399?style=for-the-badge&labelColor=0c1426" alt="Run it locally" /></a>
 </p>
 
 [![CI](https://github.com/D-vyesh/Helium/actions/workflows/ci.yml/badge.svg)](https://github.com/D-vyesh/Helium/actions/workflows/ci.yml)
 [![CD](https://github.com/D-vyesh/Helium/actions/workflows/cd.yml/badge.svg)](https://github.com/D-vyesh/Helium/actions/workflows/cd.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f5c542.svg)](LICENSE)
-[![Last commit](https://img.shields.io/github/last-commit/D-vyesh/Helium?color=5aa2ff)](https://github.com/D-vyesh/Helium/commits/main)
 ![Java 21](https://img.shields.io/badge/Java_21-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring_Boot_3.5-6DB33F?logo=springboot&logoColor=white)
 ![Next.js 15](https://img.shields.io/badge/Next.js_15-000000?logo=nextdotjs&logoColor=white)
@@ -30,89 +29,175 @@ real Bitcoin, Ethereum and Solana custody behind pluggable signers · and the pr
 ![Redis 7](https://img.shields.io/badge/Redis_7-DC382D?logo=redis&logoColor=white)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-326CE5?logo=kubernetes&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-7B42BC?logo=terraform&logoColor=white)
-
-<br/>
-
-<img src="docs/assets/ticker.svg" alt="HELIUM feature tape" width="100%" />
+![AWS](https://img.shields.io/badge/AWS-232F3E?logo=amazonwebservices&logoColor=white)
 
 </div>
 
 <br/>
 
 <details>
-<summary><b>📑 Table of contents</b></summary>
+<summary><b>Table of contents</b></summary>
 
 <br/>
 
-- [At a glance](#-at-a-glance)
-- [Why HELIUM](#-why-helium)
-- [Guarantees](#-guarantees)
-- [Screenshots](#-screenshots)
-- [Features](#-features)
-- [Architecture](#%EF%B8%8F-architecture)
-- [Quick start](#-quick-start)
-- [API at a glance](#-api-at-a-glance)
-- [Quality & testing](#-quality--testing)
-- [Infrastructure & operations](#%EF%B8%8F-infrastructure--operations)
-- [Repository layout](#-repository-layout)
-- [Roadmap](#%EF%B8%8F-roadmap)
-- [FAQ](#-faq)
-- [Contributing](#-contributing) · [License](#-license)
+- [Overview](#overview)
+- [Engineering highlights](#engineering-highlights)
+- [What's built](#whats-built)
+- [Tech stack](#tech-stack)
+- [Correctness guarantees](#correctness-guarantees)
+- [Architecture](#architecture)
+- [Testing & quality](#testing--quality)
+- [Infrastructure & deployment](#infrastructure--deployment)
+- [Quick start](#quick-start)
+- [API overview](#api-overview)
+- [Repository layout](#repository-layout)
+- [License](#license)
 
 </details>
 
-## ✨ At a glance
+## Overview
 
-<table>
-<tr>
-<td align="center" width="16%"><h3>~72k</h3><sub>lines of Java&nbsp;+&nbsp;TypeScript</sub></td>
-<td align="center" width="16%"><h3>10</h3><sub>bounded-context modules</sub></td>
-<td align="center" width="16%"><h3>148</h3><sub>REST endpoints, plus 5 WebSocket streams</sub></td>
-<td align="center" width="16%"><h3>43</h3><sub>versioned Flyway migrations</sub></td>
-<td align="center" width="16%"><h3>380+</h3><sub>tests: 315 backend (JUnit&nbsp;+&nbsp;Testcontainers), 67 frontend</sub></td>
-<td align="center" width="16%"><h3>3</h3><sub>blockchains: BTC · ETH · SOL</sub></td>
-</tr>
-</table>
+HELIUM is a spot cryptocurrency exchange for **USDT markets** (BTC-USDT, ETH-USDT and SOL-USDT). It covers the whole product: account sign-up with email verification and two-factor authentication, on-chain deposits, a live trading terminal, settlement into a double-entry ledger, withdrawals through an approval and signing pipeline, and the admin, compliance and operations tooling needed to run it.
 
-HELIUM is a spot exchange for **USDT markets** (BTC-USDT, ETH-USDT and SOL-USDT today). It covers the whole product: opening an account, two-step sign-in, deposits from the chain, a live trading terminal, settlement into a ledger, withdrawals through an approval and signing pipeline, and the admin and compliance tools needed to run it.
+The project is about **getting money right**. Every balance is derived from ledger postings, every trade settles atomically or not at all, every withdrawal passes explicit security gates, and every privileged action is audited. Around that core sits production infrastructure: horizontal scaling on Kubernetes, infrastructure as code on AWS, CI/CD, and full observability.
 
-The project is about **getting money right**. Every balance is a ledger posting. Every trade settles atomically or not at all. Every withdrawal passes explicit gates. Every privileged action is audited.
+## Engineering highlights
 
-<img src="docs/assets/divider.svg" alt="" width="100%" />
+- **Matching engine:** designed a price-time-priority order book supporting market, limit, stop-limit and post-only orders with GTC, IOC, FOK and DAY time-in-force, self-trade prevention, and deterministic, sequence-numbered executions.
+- **Double-entry ledger:** built the financial source of truth from immutable, balanced postings enforced by PostgreSQL triggers, with fail-closed trade settlement, automated reconciliation and a Merkle-tree proof of liabilities.
+- **Multi-chain custody:** implemented Bitcoin (BIP-174 PSBT), Ethereum (EIP-1559) and Solana transaction pipelines with pluggable signers (AWS KMS, HashiCorp Vault, air-gapped offline signing, remote HSM/MPC), multi-provider RPC consensus and chain-reorganisation handling.
+- **Security:** two-factor authentication (TOTP) with backup codes, Argon2id password hashing, JWT with rotating refresh tokens, HMAC-SHA256 signed API keys with replay protection, withdrawal address allowlists and maker-checker approvals for sensitive admin actions.
+- **Real-time systems:** streamed market data over a multiplexed WebSocket with batched fan-out across replicas through Redis pub/sub, feeding a React trading terminal that commits live updates once per animation frame.
+- **Horizontal scaling:** stateless backend replicas autoscaled on Kubernetes by a HorizontalPodAutoscaler on CPU and memory, with PodDisruptionBudgets, Argo Rollouts canary releases, and per-market PostgreSQL advisory locks that keep matching single-writer across replicas.
+- **Cloud & DevOps:** GitHub Actions CI/CD publishing multi-architecture Docker images, and Terraform-managed AWS infrastructure running k3s with automatic Let's Encrypt TLS.
+- **Quality & observability:** layered testing (JUnit, Testcontainers, blockchain certification on real nodes, Playwright end-to-end and accessibility tests, k6 load tests, chaos experiments) and monitoring with Prometheus, Grafana, OpenTelemetry and Jaeger.
 
-## 💡 Why HELIUM
+## What's built
 
-<table>
-<tr>
-<td width="33%" valign="top">
+### Trading & matching engine
 
-### 🧾 Money is never wrong
+- Price-time-priority order book with sequence-numbered executions and a deterministic SHA-256 hash for every match
+- Order types `MARKET`, `LIMIT`, `STOP_LIMIT` and `POST_ONLY`; time in force `GTC`, `IOC`, `FOK` and `DAY`, with a scheduler that expires day orders
+- Self-trade prevention, order preview with fee and funds-held estimates, and idempotency keys on order placement
+- Funds reserved before an order can match, with fail-closed settlement into the ledger
+- Per-user risk limits, a real-time [risk surveillance engine](backend/helium-core/modules/trading/src/main/java/com/helium/core/trading/application/RiskSurveillanceEngine.java) and [market circuit breakers](backend/helium-core/modules/trading/src/main/java/com/helium/core/trading/application/MarketCircuitBreaker.java) with admin halt and resume
+- Per-market maker/taker fees, tiered fee schedules and a market-maker program
+- One-step **Convert** between assets, executed as a market order through the same engine
 
-Balances are never stored and edited. They are **derived from immutable, balanced postings**: the database rejects any update or delete on ledger rows, and every transaction must have equal debits and credits for each asset. Reconciliation and proof of liabilities come from the same data.
+### Double-entry ledger & accounting
 
-</td>
-<td width="33%" valign="top">
+- Accounts, balanced posting lines and balance snapshots; database triggers reject any update or delete of ledger rows
+- Funds reservation and release, trade settlement, fee accounting, treasury and insurance fund accounting
+- **Proof of liabilities:** a SHA-256 Merkle root of customer balances per asset, published through a transparency API
+- Automated daily reconciliation, plus manual reconciliation against the chain from the admin console
 
-### ⛓️ Real chains, real keys
+### Wallets & custody
 
-Deposits and withdrawals run against **real Bitcoin, Ethereum and Solana nodes**. Transactions are built as BIP-174 PSBTs, EIP-1559 transactions and Solana versioned transactions. They are signed by **AWS KMS, HashiCorp Vault, an offline air-gap flow, or your own HSM/MPC service**, and credited only when several RPC providers agree.
+- **HD wallet** address derivation (BIP-32) with network profiles, deposit-address QR codes and a Solana deposit-address pool
+- **Bitcoin:** PSBTs built and parsed by a hand-written [BIP-174 implementation](backend/helium-core/modules/wallet/src/main/java/com/helium/core/wallet/application/Bip174Psbt.java), with UTXO locking
+- **Ethereum:** EIP-1559 transactions with a leased nonce allocator
+- **Solana:** versioned transactions with durable nonces
+- **Pluggable signers** behind one [`CustodyProviderRouter`](backend/helium-core/modules/wallet/src/main/java/com/helium/core/wallet/application/CustodyProviderRouter.java) that refuses unhealthy providers:
 
-</td>
-<td width="33%" valign="top">
+  | Signer | How it signs |
+  |---|---|
+  | AWS KMS | KMS `Sign` through the AWS SDK |
+  | HashiCorp Vault | Vault Transit signing |
+  | Offline (air-gapped) | writes a signing request file and waits for the signed file to come back |
+  | Remote signer | a generic HTTP contract for an external HSM or MPC service |
+  | Local dev HD | an in-process signer for local and test profiles only, blocked in production |
 
-### 🚀 Runs like production
+- Hot/cold wallet split with a sweep policy, key rotation, and deposit sweeping into treasury accounts
+- Admin **Custody & Ops setup** screen: HD chains, Solana address pool, custody key bootstrap, network profiles and hot/cold policies
+- **RPC provider pool** with circuit breakers, multi-provider consensus, reorg detection, stuck-transaction monitoring and operator incidents
+- **Deposit lifecycle:** detection → confirmations → ledger credit
+- **Withdrawal pipeline:** request → email confirmation → 2FA → address allowlist → sanctions screening → admin approval → build → custody signature → broadcast → on-chain confirmations, modelled as an explicit [state machine](#life-of-a-withdrawal)
 
-Built as a modular monolith with a transactional outbox, Redis-backed sessions and fan-out, OpenTelemetry tracing, Prometheus and Grafana, SLOs, chaos scripts, and a **Terraform + k3s deployment on AWS for about $33 a month**. It is live at **[helium.divyesh.site](https://helium.divyesh.site)**.
+### Authentication & security
 
-</td>
-</tr>
-</table>
+- **Two-factor authentication (TOTP)** with backup codes and replay protection
+- Email verification, password reset and protection against account pre-hijacking
+- **Argon2id** password hashing (BCrypt accepted for legacy hashes), password policy, login throttling and attempt history
+- JWT access tokens with **rotating refresh tokens**, server-side sessions cached in Redis, session management, and session invalidation broadcast across nodes
+- **Signed API keys** with read, trade and withdraw scopes, IP allowlists, HMAC-SHA256 request signing, single-use nonces and expiry
+- User-managed **withdrawal address allowlist** with a cooldown for new addresses and TOTP to change enforcement
+- Role-based access control, organisations and institutional accounts, and **maker-checker governance approvals** for sensitive admin commands
+- Rate limiting, strict CORS handling, correlation IDs, and a production-readiness validator that refuses to start with unsafe settings
 
-<img src="docs/assets/divider.svg" alt="" width="100%" />
+### Real-time market data
 
-## 🔒 Guarantees
+- Live reference prices from Binance over one combined WebSocket (book ticker, depth, aggregate trades, mini ticker and klines), with REST refresh and exponential-backoff reconnects
+- Trade-driven last price, so a slower ticker frame never overwrites a fresher trade
+- Candles for every timeframe from one minute to one month, cached in Redis with one upstream request per symbol and interval
+- A single multiplexed stream, `/ws/markets/stream`, with topic subscribe/unsubscribe, snapshots on subscribe, heartbeats, batched flushes and drop-oldest queues so a slow client never stalls the server
+- Authenticated order-update and notification streams fanned out across replicas through **Redis pub/sub**
+- HELIUM's own projectors for tickers, candles, trades and order-book deltas, built from sequenced matching events, with a replay service
 
-These are not aspirations. Each rule below is enforced in code, and the table links to where.
+### Admin console & operations
+
+- Withdrawal approval queue, user management, markets and fees
+- Custody and RPC health, blockchain incidents and stuck broadcasts
+- Reconciliation, audit log search and outbox monitoring
+- **Emergency controls:** system freeze, account freeze, market halts and legal holds
+
+### Compliance & audit
+
+- Sanctions screening at registration and on withdrawal
+- Pluggable AML/KYC provider, suspicious-activity reports, a jurisdiction rule engine and regulatory exports
+- **Immutable audit log** of every privileged action, with a SIEM integration port
+
+### Notifications & engagement
+
+- Transactional email through **Resend or SMTP**, with HTML and plain-text templates for verification, password reset, security alerts, withdrawal confirmation and governance notices
+- Notification centre, price alerts, watchlists, user preferences and an account activity feed
+
+### Web application
+
+- Next.js App Router application: landing page, sign-up and sign-in, dashboard, markets, trading terminal, convert, wallet (deposit, withdraw, confirm, allowlist), open orders, order and trade history, settings (security, API keys, preferences, alerts) and admin
+- **Trading terminal:** TradingView Lightweight Charts with indicators and every timeframe, live order book, recent trades and an order ticket
+- Smooth under load: one shared, reference-counted WebSocket per tab, with live updates committed to the store once per animation frame
+- **Keyboard first:** command palette, quick search, side switching and order submission shortcuts
+- **Accessible:** pages pass axe WCAG 2.1 A/AA checks at desktop and mobile sizes, and respect reduced-transparency and high-contrast preferences
+- Custom "Spectral Glass" design system, a mock-API mode that runs the full UI without the backend, and Vercel Web Analytics
+
+### Scalability & high availability
+
+- **Stateless backend:** sessions, caches and real-time fan-out live in Redis, so any replica can serve any request
+- **Kubernetes autoscaling:** a [HorizontalPodAutoscaler](infra/kubernetes/hpa.yaml) scales backend pods on CPU and memory utilisation, with controlled scale-up and scale-down policies
+- PodDisruptionBudgets, PostgreSQL and Redis StatefulSets, ingress, and **Argo Rollouts canary releases** with automated analysis
+- **Safe on many replicas:** a transaction-scoped PostgreSQL advisory lock per market keeps matching single-writer, and the transactional outbox keeps events consistent
+- High-availability Compose stack: PostgreSQL streaming replica, Redis Sentinel and load-balanced backend replicas behind nginx
+- Scheduled backups to encrypted S3, point-in-time recovery, restore drills and migration rollback checks
+
+### Cloud, DevOps & observability
+
+- **CI/CD with GitHub Actions:** backend tests, frontend lint, type checks, unit tests, build, end-to-end and accessibility tests, then multi-architecture (amd64 + arm64) Docker images published to GHCR
+- **Infrastructure as code with Terraform on AWS:** VPC, EC2, Elastic IP, IAM, encrypted S3 backups and a budget alarm
+- k3s Kubernetes with Kustomize overlays, Traefik ingress and automatic **Let's Encrypt TLS**; admin access through AWS SSM with SSH closed
+- Frontend deployed on **Vercel**
+- **Observability:** Prometheus metrics (Micrometer), Grafana dashboards, OpenTelemetry tracing with Jaeger, structured JSON logs and correlation IDs
+- **SRE practice:** SLOs, an error-budget policy, Prometheus alert rules and runbooks, all versioned with the code
+
+<p align="right"><a href="#top">↑ back to top</a></p>
+
+## Tech stack
+
+| Area | Technologies |
+|---|---|
+| **Languages** | Java 21, TypeScript, SQL, Bash |
+| **Backend** | Spring Boot 3.5, Spring Security, Spring Data JPA, Spring JDBC, Spring WebSocket, Spring Mail, Bean Validation, Flyway, springdoc OpenAPI (Swagger UI), Jackson, Gradle |
+| **Frontend** | Next.js 15 (App Router), React 19, TanStack Query, Zustand, Radix UI, Tailwind CSS, React Hook Form, Zod, TradingView Lightweight Charts |
+| **Data** | PostgreSQL 16, Redis 7 (cache, sessions, pub/sub) |
+| **Blockchain & cryptography** | bitcoinj, web3j, Bouncy Castle, BIP-32, BIP-174 (PSBT), EIP-1559, Solana versioned transactions, Argon2id, HMAC-SHA256, TOTP, Merkle trees |
+| **Key management** | AWS KMS, HashiCorp Vault (Transit), offline air-gapped signing, remote HSM/MPC signer |
+| **Cloud & DevOps** | AWS (EC2, VPC, IAM, S3, KMS, SSM), Terraform, Kubernetes, k3s, Kustomize, Argo Rollouts, Docker, Docker Compose, GitHub Actions, GHCR, Traefik, nginx, Let's Encrypt, Vercel |
+| **Observability** | Prometheus, Grafana, OpenTelemetry, Jaeger, Micrometer, Logstash JSON logging |
+| **Testing** | JUnit 5, Testcontainers, Spring Boot Test, Vitest, Playwright, axe-core, k6, chaos testing |
+| **Architecture & patterns** | Modular monolith, domain-driven design (bounded contexts), hexagonal architecture (ports & adapters), transactional outbox, event-driven projections, REST, WebSocket, idempotency, optimistic and advisory locking |
+
+## Correctness guarantees
+
+Each rule below is enforced in code, and the table links to where.
 
 | # | Guarantee | Enforced by |
 |:-:|---|---|
@@ -123,175 +208,19 @@ These are not aspirations. Each rule below is enforced in code, and the table li
 | 5 | **Matching is reproducible.** Every execution gets a per-market sequence number and a deterministic, length-prefixed SHA-256 hash. | [`MatchingSequenceService`](backend/helium-core/modules/matching/src/main/java/com/helium/core/matching/application/MatchingSequenceService.java) · [`MatchingHash`](backend/helium-core/modules/matching/src/main/java/com/helium/core/matching/application/MatchingHash.java) |
 | 6 | **One lying or lagging node cannot credit a deposit.** Observations are cross-checked across an RPC provider pool, and reorgs become operator incidents. | [`BlockchainObservationConsensusService`](backend/helium-core/modules/wallet/src/main/java/com/helium/core/wallet/application/BlockchainObservationConsensusService.java) · [`CanonicalChainReorgIntegrationTest`](backend/helium-core/app/src/test/java/com/helium/core/wallet/certification/CanonicalChainReorgIntegrationTest.java) |
 | 7 | **No double-spends from our own wallets.** Ethereum nonces are leased with a TTL, and Bitcoin UTXOs are locked while a withdrawal uses them. | [`EthereumNonceAllocator`](backend/helium-core/modules/wallet/src/main/java/com/helium/core/wallet/application/EthereumNonceAllocator.java) · [`BtcUtxoLock`](backend/helium-core/modules/wallet/src/main/java/com/helium/core/wallet/domain/BtcUtxoLock.java) |
-| 8 | **Signed API requests cannot be replayed.** HMAC-SHA256 over the canonical request, a 5-minute timestamp window, and single-use nonces. | [`ApiKeyAuthenticationFilter`](backend/helium-core/app/src/main/java/com/helium/core/app/api/ApiKeyAuthenticationFilter.java) · [`ApiKeyNonceService`](backend/helium-core/app/src/main/java/com/helium/core/app/api/ApiKeyNonceService.java) |
+| 8 | **Signed API requests cannot be replayed.** HMAC-SHA256 over the canonical request, a short timestamp window, and single-use nonces. | [`ApiKeyAuthenticationFilter`](backend/helium-core/app/src/main/java/com/helium/core/app/api/ApiKeyAuthenticationFilter.java) · [`ApiKeyNonceService`](backend/helium-core/app/src/main/java/com/helium/core/app/api/ApiKeyNonceService.java) |
 | 9 | **Events are never lost.** Domain events commit in the same database transaction as the state change that caused them, through a transactional outbox. | [`OutboxPublisher`](backend/helium-core/modules/outbox/src/main/java/com/helium/core/outbox/application/OutboxPublisher.java) |
 
 <p align="right"><a href="#top">↑ back to top</a></p>
 
-## 📸 Screenshots
+## Architecture
 
-<div align="center">
-
-**Trading terminal**
-
-<img src="docs/assets/screenshots/trade-desktop.png" alt="Trading terminal" width="100%" />
-
-</div>
-
-<table>
-<tr>
-<td width="50%"><b>Dashboard</b><br/><img src="docs/assets/screenshots/dashboard-desktop.png" alt="Dashboard" /></td>
-<td width="50%"><b>Wallet</b><br/><img src="docs/assets/screenshots/wallet-desktop.png" alt="Wallet" /></td>
-</tr>
-<tr>
-<td width="50%"><b>Convert</b><br/><img src="docs/assets/screenshots/convert-desktop.png" alt="Convert" /></td>
-<td width="50%"><b>Security settings</b><br/><img src="docs/assets/screenshots/security-desktop.png" alt="Security settings" /></td>
-</tr>
-<tr>
-<td width="50%"><b>Admin reconciliation</b><br/><img src="docs/assets/screenshots/reconciliation-desktop.png" alt="Admin reconciliation" /></td>
-<td width="50%"><b>Landing page</b><br/><img src="docs/assets/screenshots/home-desktop.png" alt="Landing page" /></td>
-</tr>
-</table>
-
-<details>
-<summary><b>📱 Mobile views</b></summary>
-<br />
-<p align="center">
-<img src="docs/assets/screenshots/trade-mobile.png" alt="Trade (mobile)" width="30%" />
-&nbsp;
-<img src="docs/assets/screenshots/dashboard-mobile.png" alt="Dashboard (mobile)" width="30%" />
-&nbsp;
-<img src="docs/assets/screenshots/wallet-mobile.png" alt="Wallet (mobile)" width="30%" />
-</p>
-</details>
-
-<img src="docs/assets/divider.svg" alt="" width="100%" />
-
-## 🚀 Features
-
-<details open>
-<summary><b>⚡ Trading & matching engine</b></summary>
-
-<br />
-
-- **Price-time priority order book** with sequence-numbered executions and a deterministic hash for every match
-- **Order types:** `MARKET`, `LIMIT`, `STOP_LIMIT`, `POST_ONLY`
-- **Time in force:** `GTC`, `IOC`, `FOK`, `DAY`, with a scheduler that expires day orders at market close
-- **Self-trade prevention:** a taker never fills against its owner's resting orders
-- **Order preview:** fee estimates and funds-held calculations before you submit
-- **Risk controls:** per-user risk limits, a real-time [risk surveillance engine](backend/helium-core/modules/trading/src/main/java/com/helium/core/trading/application/RiskSurveillanceEngine.java), and [market circuit breakers](backend/helium-core/modules/trading/src/main/java/com/helium/core/trading/application/MarketCircuitBreaker.java) with admin halt and resume
-- **Fees:** per-market maker/taker fees (0.1% by default), tiered fee schedules and a market-maker program service
-- **Idempotency keys** on order placement
-
-</details>
-
-<details open>
-<summary><b>📒 Double-entry ledger</b>, the financial source of truth</summary>
-
-<br />
-
-- Accounts, balanced posting lines and balance snapshots, with immutability enforced by database triggers
-- Funds reservation and release, trade settlement, fee accounting, and treasury and insurance fund accounting
-- **Proof of liabilities:** a SHA-256 **Merkle root** of customer balances per asset (`GET /api/v1/transparency/proof-of-reserves`), designed to be paired with an external reserve attestation
-- Daily automated reconciliation, plus manual reconciliation against the chain from the admin console
-
-</details>
-
-<details open>
-<summary><b>🔐 Custody & multi-chain wallets</b></summary>
-
-<br />
-
-- **HD wallet** address derivation with network profiles, QR codes for deposit addresses, and a Solana deposit-address pool
-- **Bitcoin:** PSBTs encoded and decoded by a hand-written [BIP-174 implementation](backend/helium-core/modules/wallet/src/main/java/com/helium/core/wallet/application/Bip174Psbt.java), with UTXO locking
-- **Ethereum:** EIP-1559 transactions with a leased nonce allocator
-- **Solana:** versioned transactions with durable nonces
-- **Pluggable signers** behind one [`CustodyProviderRouter`](backend/helium-core/modules/wallet/src/main/java/com/helium/core/wallet/application/CustodyProviderRouter.java), which refuses unhealthy providers:
-
-  | Signer | How it signs |
-  |---|---|
-  | **AWS KMS** | KMS `Sign` through the AWS SDK |
-  | **HashiCorp Vault** | Vault Transit `/v1/transit/sign` |
-  | **Offline (air-gapped)** | writes a signing request file, then waits for a signature file to come back |
-  | **Remote signer** | a generic HTTP contract for your own HSM or MPC service |
-  | **Local dev HD** | an in-process signer for local, test and certification profiles only |
-
-- **Hot/cold wallet split** with a sweep policy, key rotation, and deposit sweeping into treasury accounts
-- **RPC provider pool** with circuit breakers, multi-provider consensus, reorg detection, stuck-transaction monitoring and consistency incidents for operators
-- **Deposit lifecycle:** detection → confirmations → credit
-- **Withdrawal pipeline:** request → email confirmation → 2FA → address allowlist → admin approval → transaction built → custody signature → broadcast → on-chain confirmations, with reorgs handled explicitly ([state machine below](#life-of-a-withdrawal))
-
-</details>
-
-<details open>
-<summary><b>🛡️ Security & identity</b></summary>
-
-<br />
-
-- **Argon2id** password hashing (BCrypt accepted for legacy hashes), a password policy, and login throttling with attempt history
-- **TOTP two-step verification** with backup codes and replay protection, email verification and password reset
-- JWT access tokens with **rotating refresh tokens**, server-side sessions cached in Redis, and session invalidation broadcast across nodes
-- **Signed API keys:** read, trade and withdraw scopes, IP allowlists, HMAC-SHA256 request signing, single-use nonces and 90-day expiry
-- **Withdrawal address allowlist** that users manage themselves, with a 24-hour cooldown for new addresses and TOTP to change enforcement
-- Rate limiting, correlation IDs, structured request logs, and a production-readiness validator that refuses to boot with unsafe settings
-- Roles, permissions, organisations and institutional accounts, with **maker-checker governance approvals** for sensitive admin commands
-
-</details>
-
-<details>
-<summary><b>📈 Real-time market data</b></summary>
-
-<br />
-
-- **Live reference prices** streamed from Binance over one combined WebSocket (book ticker, 100 ms depth, aggregate trades, mini ticker and 1-minute klines), with REST refresh and exponential-backoff reconnects
-- **Trade-driven prices:** every trade updates the last price at once. Slower ticker frames never overwrite a fresher trade price
-- **Candles at 9 intervals** (`1m` to `1M`): 1-minute candles come from the stream, and higher intervals are fetched on demand and cached in Redis with one upstream request per symbol and interval
-- **Batched fan-out:** tickers, trades and candles are flushed every 50 ms, order books every 100 ms (depth 25) and the market list every 250 ms
-- **One multiplexed stream**, `/ws/markets/stream`, with topic subscribe and unsubscribe, a snapshot on subscribe, heartbeats, and drop-oldest queues so a slow client never stalls the server
-- Authenticated `/ws/trading/orders` and `/ws/notifications` streams, fanned out across replicas through Redis pub/sub
-- Helium's own projectors for tickers, candles, trades and book deltas, built from sequenced matching events, with a replay service
-
-</details>
-
-<details>
-<summary><b>🏛️ Compliance, audit & operations</b></summary>
-
-<br />
-
-- **Compliance:** sanctions screening at registration, a pluggable AML/KYC provider, suspicious-activity reports, a jurisdiction rule engine and regulatory exports
-- **Immutable audit log** with a SIEM integration port, and audit search for admins
-- **Admin console:** a withdrawal approval queue, users, markets and fees, custody and RPC health, blockchain incidents, stuck broadcasts, the audit log, and reconciliation
-- **Emergency controls:** system freeze, account freeze, market halts and legal holds
-- **Email** through Resend or SMTP, picked automatically, with plain-text and HTML templates for verification, password reset, security alerts, withdrawal confirmation and governance notices
-- **Engagement:** a notification centre, price alerts, watchlists, user preferences and an account activity feed
-
-</details>
-
-<details>
-<summary><b>🎨 Web app: the "Spectral Glass" design system</b></summary>
-
-<br />
-
-- Next.js 15 App Router, React 19, TanStack Query 5, Zustand 5, Radix primitives, React Hook Form and Zod
-- **A professional trading terminal:** TradingView lightweight-charts with indicators and 9 timeframes, a live order book, recent trades, and an order ticket
-- **60 fps under load:** one shared, reference-counted WebSocket per tab, and live updates buffered and committed to the store **once per animation frame**
-- **Keyboard first:** `Ctrl K` command palette, `/` to search, `?` for help, `B` / `S` to switch side, `Ctrl Enter` to submit an order, `Esc` to close
-- Pages for the dashboard, markets, convert, wallet (deposit, withdraw, confirm, allowlist), open orders and history, trades, settings (security, API keys, preferences, alerts) and admin
-- **Accessible:** every page passes axe WCAG 2.1 A/AA checks at desktop and phone sizes. The UI respects `prefers-reduced-transparency` and `prefers-contrast`, and the chart palette is checked for colour-vision deficiency
-- IBM Plex Sans with tabular figures for every number, self-hosted through `next/font`
-
-</details>
-
-<img src="docs/assets/divider.svg" alt="" width="100%" />
-
-## 🏗️ Architecture
-
-HELIUM is a **modular monolith**: one deployable Spring Boot application, split into bounded-context modules. Each module has its own `domain`, `application` and `infrastructure` layers. Gradle project dependencies keep the [dependency rules](docs/module-boundaries/dependency-rules.md) between modules. You get the operational simplicity of a monolith, and a clear path to extract a service later.
+HELIUM is a **modular monolith**: one deployable Spring Boot application split into bounded-context modules. Each module has its own `domain`, `application` and `infrastructure` layers, and Gradle project dependencies enforce the [dependency rules](docs/module-boundaries/dependency-rules.md) between them. It keeps the operational simplicity of a monolith with a clear path to extract a service later.
 
 ```mermaid
 flowchart LR
     subgraph Client
-        WEB["Next.js 15 web app"]
+        WEB["Next.js web app"]
         BOT["API-key clients / bots"]
     end
 
@@ -402,39 +331,97 @@ stateDiagram-v2
 flowchart LR
     B["Binance<br/>combined stream"] --> S["LiveMarketDataService<br/>trade-driven ticker"]
     S --> C["Local cache +<br/>batched Redis writes"]
-    C --> F["Batched flush<br/>50 / 100 / 250 ms"]
+    C --> F["Batched flush"]
     F --> W["/ws/markets/stream<br/>drop-oldest queues"]
     W --> M["Shared socket per tab<br/>ref-counted topics"]
     M --> Z["Zustand store<br/>one commit per frame"]
     Z --> UI["Chart · order book · tape"]
 ```
 
-### Engineering decisions worth noting
+### Key engineering decisions
 
 | Decision | Why |
 |---|---|
-| **Modular monolith, not microservices** | Money moves across trading, the ledger and the wallet in one ACID transaction. No distributed sagas are needed, and module boundaries still allow extraction later. |
-| **Transactional outbox, no message broker** | Events commit atomically with state changes, so a "dual write" cannot lose an event. Kafka can be added later without changing domain code. |
+| **Modular monolith, not microservices** | A trade touches the order book, the ledger and fees at once. In one process that is a single ACID transaction; across services it would need sagas and compensation logic. Module boundaries still allow extraction later. |
+| **Transactional outbox, no message broker** | Events commit atomically with state changes, so a "dual write" cannot lose an event. A Kafka adapter can be added without changing domain code. |
 | **Ledger as the source of truth** | Balances are derived from immutable, balanced postings and never edited in place. Reconciliation and proof of liabilities come from the same data. |
-| **Postgres advisory locks per market** | The engine stays deterministic and single-writer per market while running on several replicas. |
+| **Postgres advisory locks per market** | Only one replica matches a given market at a time, and every execution carries a sequence number and input hash, so the engine stays deterministic and replayable while the backend scales horizontally. |
+| **Stateless replicas + Redis** | Sessions, caches and WebSocket fan-out live in Redis, so the autoscaler can add or remove pods without sticky sessions. |
 | **Fail-closed settlement** | If settlement cannot be proven correct, the trade is not marked settled. |
 | **Consensus across RPC providers** | One faulty node cannot credit a deposit. Reorgs and disagreements become operator incidents. |
 | **Ports and adapters everywhere** | Custody, email, market data, sanctions screening and SIEM sit behind interfaces, so vendors can be swapped without touching domain logic. |
 
 <p align="right"><a href="#top">↑ back to top</a></p>
 
-## ⚡ Quick start
+## Testing & quality
 
-> [!TIP]
-> The quickest look is the **[live demo](https://helium.divyesh.site)**. The quickest local run needs **no Java at all**: see option 2.
+Testing is layered, from pure domain logic up to real blockchains.
 
-### Option 1: the full stack with Docker (recommended)
+| Layer | What it covers | Command |
+|---|---|---|
+| **Domain unit tests** | order book matching, ledger posting rules, order lifecycle invariants, value objects | `./gradlew test` |
+| **Integration tests** | every module against **real PostgreSQL and Redis containers** (Testcontainers): settlement, matching, wallet flows, auth, reconciliation, outbox, the API gateway and migrations | `./gradlew test` |
+| **Chain certification** | real **bitcoind regtest, Anvil and solana-test-validator**: deposit and withdrawal lifecycles, canonical-chain reorgs and RPC provider disagreement | [`testing/certification`](testing/certification) |
+| **Frontend unit tests** | order maths, candle aggregation, indicators, formatters, redirect guards, portfolio valuation, route integrity | `npm test` |
+| **Type contracts** | compile-time checks of the API and component contracts | `npm run typecheck` |
+| **E2E + accessibility** | Playwright smoke tests of every page at desktop and mobile sizes: no script errors, no horizontal scroll, **axe WCAG 2.1 A/AA**, and key user flows | `npm run test:e2e` |
+| **Load tests** | k6 scenarios for orders, settlements, WebSocket fan-out, failover and replay attacks | [`testing/performance`](testing/performance) |
+| **Chaos tests** | backend restart, database restart, Redis outage, network partition, outbox failure, Vault outage | [`testing/chaos`](testing/chaos) |
+
+### Continuous integration and delivery
+
+```mermaid
+flowchart LR
+    PR["PR / push to main"] --> B["Backend<br/>Gradle clean test"]
+    PR --> F["Frontend<br/>lint · typecheck · vitest · build"]
+    F --> E["E2E<br/>Playwright + axe"]
+    PR --> C["Compose validation"]
+    B & E & C --> CD["CD: images to GHCR<br/>helium-backend (amd64 + arm64) · helium-frontend"]
+```
+
+## Infrastructure & deployment
+
+### Production setup
+
+```mermaid
+flowchart LR
+    U["Browser"] --> V["Vercel<br/>Next.js frontend"]
+    U --> T["Traefik + Let's Encrypt<br/>api.divyesh.site"]
+    GH["GitHub Actions"] --> R[("GHCR<br/>images")]
+    subgraph AWS["AWS · provisioned with Terraform"]
+        T --> K["k3s Kubernetes<br/>backend · Postgres · Redis"]
+        K --> S3[("Encrypted S3<br/>backups")]
+    end
+    R -. pull .-> K
+```
+
+The AWS environment is cost-optimised: a single-node k3s cluster instead of a managed control plane, no NAT gateway or load balancer, admin access through SSM, and a budget alarm managed in Terraform. See the [AWS k3s runbook](docs/runbooks/aws-k3s-deployment.md).
+
+| Target | What's included |
+|---|---|
+| **Local** | `docker-compose.yml`: the full stack, with an optional monitoring profile |
+| **High availability** | `docker-compose.ha.yml`: a Postgres streaming replica, Redis Sentinel and multiple backend replicas behind nginx |
+| **Staging** | `docker-compose.staging.yml` and the [staging runbook](docs/runbooks/staging-deployment.md) |
+| **Kubernetes** | [`infra/kubernetes`](infra/kubernetes): Kustomize base with HorizontalPodAutoscaler, PodDisruptionBudget, Postgres and Redis StatefulSets, ingress, and Argo Rollouts canary with analysis |
+| **AWS** | [`infra/aws`](infra/aws): Terraform (VPC, EC2, Elastic IP, IAM for SSM, encrypted S3 backups, budget alarm), k3s bootstrap, Kustomize overlays and a backup CronJob |
+| **Backups / DR** | [`infra/production-lite/backup`](infra/production-lite/backup): scheduled backups, point-in-time recovery, restore and migration rollback checks |
+| **Observability** | Prometheus, Grafana overview and SLO dashboards, an OpenTelemetry Collector and Jaeger tracing |
+
+SLO definitions, the [error-budget policy](infra/sre/error-budget-policy.md), Prometheus alert rules and [SRE runbooks](infra/sre/runbooks) are versioned with the code in [`infra/sre`](infra/sre).
+
+<p align="right"><a href="#top">↑ back to top</a></p>
+
+## Quick start
+
+The quickest look is the **[live demo](https://helium.divyesh.site)**.
+
+### Option 1: full stack with Docker
 
 ```bash
 git clone https://github.com/D-vyesh/Helium.git
 cd Helium
 cp .env.example .env          # change the secrets before running anywhere but your laptop
-docker compose up --build     # postgres + redis + backend :8080 + frontend :3000 + mailhog
+docker compose up --build     # postgres + redis + backend + frontend + mailhog
 ```
 
 | Service | URL |
@@ -444,15 +431,11 @@ docker compose up --build     # postgres + redis + backend :8080 + frontend :300
 | API docs (Swagger UI) | http://localhost:8080/swagger-ui/index.html |
 | MailHog (dev email inbox) | http://localhost:8025 |
 
-Add the observability stack, **Prometheus** `:9090`, **Grafana** `:3001` and **Jaeger** `:16686`:
+Add Prometheus, Grafana and Jaeger with `docker compose --profile monitoring up`.
 
-```bash
-docker compose --profile monitoring up
-```
+### Option 2: frontend only, no Java needed
 
-### Option 2: the frontend only, with no Java
-
-This runs the full UI against an in-memory mock API that starts from live prices and fills your resting orders as the price moves.
+Runs the full UI against an in-memory mock API that starts from live prices and fills resting orders as the price moves.
 
 ```bash
 npm ci
@@ -461,9 +444,9 @@ npm run web:mock              # http://localhost:3100
 
 | Sign in with… | You get |
 |---|---|
-| any email | a normal trader account |
+| any email | a trader account |
 | an email containing `admin` | the admin, treasury and auditor roles |
-| an email starting with `mfa` | the two-step verification flow |
+| an email starting with `mfa` | the two-factor authentication flow |
 | a password containing `wrong` | a failed login |
 
 ### Option 3: local development
@@ -495,27 +478,26 @@ See [`apps/web/.env.example`](apps/web/.env.example) for the environment variabl
 
 </details>
 
-<img src="docs/assets/divider.svg" alt="" width="100%" />
+## API overview
 
-## 🔌 API at a glance
-
-The backend exposes **148 REST endpoints across 27 controllers**, documented with OpenAPI at `/swagger-ui/index.html`.
+REST endpoints are documented with OpenAPI at `/swagger-ui/index.html`.
 
 | Area | Base path | Highlights |
 |---|---|---|
-| Auth | `/api/v1/auth` | register, verify email, login, TOTP, refresh, password reset |
+| Auth | `/api/v1/auth`, `/api/v1/sessions` | register, verify email, login, TOTP 2FA, refresh, password reset, session management |
 | Markets | `/api/v1/markets` | markets, ticker, order book, trades, candles (`?interval=1m…1M`) |
 | Trading | `/api/v1/orders` | place (idempotent), preview, cancel, open orders, order and trade history |
 | Wallet | `/api/v1/wallet` | balances, deposit addresses, withdrawals, allowlist |
 | API keys | `/api/v1/api-keys` | create, scope, IP-restrict and revoke keys |
+| Account | `/api/v1/notifications`, `/api/v1/price-alerts`, `/api/v1/preferences` | notifications, price alerts, preferences, watchlist |
 | Transparency | `/api/v1/transparency` | proof-of-liabilities Merkle root per asset |
-| Admin | `/api/v1/admin/**` | withdrawal approval, governance, custody, blockchain, outbox, audit |
+| Admin | `/api/v1/admin/**` | withdrawal approval, governance, custody, blockchain, outbox, audit, emergency controls |
 
 | WebSocket | Auth | Carries |
 |---|---|---|
-| `/ws/markets/stream` | public | multiplexed tickers, trades, books and candles |
+| `/ws/markets/stream` | public | multiplexed tickers, trades, order books and candles |
 | `/ws/markets/{symbol}/{trades\|orderbook\|ticker\|candles}` | public | single-topic streams |
-| `/ws/trading/orders` | user | your order updates and fills |
+| `/ws/trading/orders` | user | order updates and fills |
 | `/ws/notifications` | user | account notifications |
 
 <details>
@@ -523,7 +505,7 @@ The backend exposes **148 REST endpoints across 27 controllers**, documented wit
 
 <br/>
 
-Requests made with an API key carry `X-API-Key`, `X-API-Timestamp` (ISO-8601, within 5 minutes), `X-API-Signature`, and optionally `X-API-Nonce` (single use) and `X-API-Body-SHA256`. The signature is a hex HMAC-SHA256 of the canonical request:
+Requests made with an API key carry `X-API-Key`, `X-API-Timestamp` (ISO-8601), `X-API-Signature`, and optionally `X-API-Nonce` (single use) and `X-API-Body-SHA256`. The signature is a hex HMAC-SHA256 of the canonical request:
 
 ```text
 METHOD \n PATH \n QUERY \n TIMESTAMP \n BODY_SHA256
@@ -542,88 +524,15 @@ curl https://api.example.com/api/v1/wallet/balances \
 
 </details>
 
-<p align="right"><a href="#top">↑ back to top</a></p>
-
-## 🧪 Quality & testing
-
-Testing is layered, from pure domain logic up to real blockchains.
-
-| Layer | What it covers | Command |
-|---|---|---|
-| **Domain unit tests** | order book matching, ledger posting rules, order lifecycle invariants, value objects | `./gradlew test` |
-| **Integration tests** | every module against **real PostgreSQL and Redis containers** (Testcontainers): settlement, matching, wallet flows, auth, reconciliation, outbox, the API gateway and migrations | `./gradlew test` |
-| **Chain certification** | real **bitcoind regtest, Anvil and solana-test-validator**: deposit and withdrawal lifecycles, canonical-chain reorgs and RPC provider disagreement | [`testing/certification`](testing/certification) |
-| **Frontend unit tests** | order maths, candle aggregation, indicators, formatters, redirect guards, portfolio valuation, route integrity | `npm test` |
-| **Type contracts** | compile-time checks of the API and component contracts | `npm run typecheck` |
-| **E2E + accessibility** | Playwright smoke tests of every page at desktop and phone sizes: no script errors, no sideways scroll, **axe WCAG 2.1 A/AA**, and key user flows | `npm run test:e2e` |
-| **Load tests** | k6 scenarios for orders, settlements, WebSocket fan-out, failover and replay attacks | [`testing/performance`](testing/performance) |
-| **Chaos tests** | backend restart, database restart, Redis down, network partition, outbox failure, Vault outage | [`testing/chaos`](testing/chaos) |
-
-### Continuous integration and delivery
-
-```mermaid
-flowchart LR
-    PR["PR / push to main"] --> B["Backend<br/>Gradle clean test"]
-    PR --> F["Frontend<br/>lint · typecheck · vitest · build"]
-    F --> E["E2E<br/>Playwright + axe"]
-    PR --> C["Compose validation"]
-    B & E & C --> CD["CD: images to GHCR<br/>helium-backend (amd64 + arm64) · helium-frontend"]
-```
-
-<img src="docs/assets/divider.svg" alt="" width="100%" />
-
-## ☁️ Infrastructure & operations
-
-### Where it runs today
-
-```mermaid
-flowchart LR
-    U["Browser"] --> V["Vercel<br/>Next.js frontend"]
-    U --> T["Traefik + Let's Encrypt<br/>api.divyesh.site"]
-    GH["GitHub Actions"] --> R[("GHCR<br/>images")]
-    subgraph AWS["AWS · Terraform · about $33/month"]
-        T --> K["k3s on one EC2 instance<br/>backend · Postgres · Redis"]
-        K --> S3[("Encrypted S3<br/>backups")]
-    end
-    R -. pull .-> K
-```
-
-The AWS footprint is deliberately lean: no EKS, NAT gateway or load balancer fees, admin access through SSM (SSH is opt-in), and a **$40 monthly budget guard** in Terraform. See the [AWS k3s runbook](docs/runbooks/aws-k3s-deployment.md).
-
-| Target | What's included |
-|---|---|
-| **Local** | `docker-compose.yml`: the full stack, with an optional monitoring profile |
-| **High availability** | `docker-compose.ha.yml`: a Postgres streaming replica, Redis Sentinel, and 3 backend replicas behind nginx |
-| **Staging** | `docker-compose.staging.yml` and the [staging runbook](docs/runbooks/staging-deployment.md) |
-| **Kubernetes** | [`infra/kubernetes`](infra/kubernetes): a Kustomize base with HPA, PDB, Postgres and Redis StatefulSets and ingress, plus **Argo Rollouts canary** and analysis manifests you can opt into |
-| **AWS** | [`infra/aws`](infra/aws): Terraform (VPC, EC2, Elastic IP, IAM for SSM, encrypted S3 backups, budget), k3s bootstrap, Kustomize overlays and a backup CronJob |
-| **Backups / DR** | [`infra/production-lite/backup`](infra/production-lite/backup): scheduled backups, **point-in-time recovery** setup, restore, and migration rollback checks |
-| **Observability** | Prometheus, Grafana overview and SLO dashboards, an OpenTelemetry Collector and Jaeger tracing |
-
-### Service level objectives (targets)
-
-| SLI | Target |
-|---|---|
-| Order API success rate | **99.99 %** over 30 days |
-| API latency | **P99 < 50 ms** |
-| Matching cycle | **P99 < 10 ms** |
-| Market data fan-out | **P95 < 20 ms** |
-| Trade → ledger settlement | **P95 < 3 s** |
-| Outbox processing | **99 % < 500 ms**, backlog < 1000 |
-
-Prometheus alert rules, an [error-budget policy](infra/sre/error-budget-policy.md) and [SRE runbooks](infra/sre/runbooks) are versioned with the code. Full definitions are in [`slo-sli-definitions.md`](infra/sre/slo-sli-definitions.md).
-
-<p align="right"><a href="#top">↑ back to top</a></p>
-
-## 📂 Repository layout
+## Repository layout
 
 ```text
 Helium/
-├── apps/web/                  Next.js 15 exchange UI (marketing, auth, terminal, wallet, admin)
+├── apps/web/                  Next.js exchange UI (marketing, auth, terminal, wallet, admin)
 ├── backend/helium-core/
 │   ├── app/                   Spring Boot entrypoint, REST/WebSocket gateway, Flyway migrations
 │   ├── modules/
-│   │   ├── auth-user/         identity, sessions, TOTP, roles, organisations
+│   │   ├── auth-user/         identity, sessions, TOTP 2FA, roles, organisations
 │   │   ├── trading/           order intake, risk, fees, reservations, settlement
 │   │   ├── matching/          order book and matching engine
 │   │   ├── market-data/       tickers, candles, trades, book deltas, replay
@@ -647,86 +556,19 @@ Further reading:
 [production release runbook](docs/runbooks/production-release.md) ·
 [blockchain certification](docs/runbooks/blockchain-certification.md)
 
-<img src="docs/assets/divider.svg" alt="" width="100%" />
-
-## 🗺️ Roadmap
-
-- [x] Double-entry ledger with reconciliation and a Merkle proof of liabilities
-- [x] Matching engine with advanced order types, time in force and self-trade prevention
-- [x] Real BTC / ETH / SOL deposits and withdrawals with KMS, Vault, offline and remote signers
-- [x] TOTP 2FA, signed API keys, and a withdrawal address allowlist
-- [x] Candles at 9 intervals, trade-driven live prices and a multiplexed WebSocket
-- [x] Lean AWS deployment with Terraform, k3s and automatic TLS
-- [ ] An admin UI for the maker-checker governance queue (the API exists)
-- [ ] Scheduled ledger invariant scans and a daily accounting close
-- [ ] USDT on ERC-20 and SPL (networks are seeded but disabled)
-- [ ] Azure Key Vault and GCP KMS custody signers
-- [ ] A light theme
-- [ ] Extract matching into a dedicated low-latency service, with an in-memory book and a journal
-- [ ] A Kafka adapter for the outbox, for external consumers
-- [ ] Multi-region active/passive deployment (`docker-compose.enterprise.yml` is a sketch and does not run yet)
-
-## ❓ FAQ
-
-<details>
-<summary><b>Is this a real exchange? Can I deposit money?</b></summary>
-<br/>
-No. HELIUM is an engineering project and not a licensed financial service. The live demo is for looking around, so please don't send it real funds.
-</details>
-
-<details>
-<summary><b>Where do the prices on the live demo come from?</b></summary>
-<br/>
-The tickers, order books, trades and candles you see are live reference data streamed from Binance, so the terminal looks like a real market. Orders you place are matched by HELIUM's own engine and settled in HELIUM's ledger.
-</details>
-
-<details>
-<summary><b>Why a monolith instead of microservices?</b></summary>
-<br/>
-A trade touches the order book, the ledger and fees at once. In one process that is a single ACID transaction. Across services it would need sagas and compensation logic, and every extra network hop is a place where money can get out of sync. The module boundaries are kept so that a service can be extracted when there is a real reason to.
-</details>
-
-<details>
-<summary><b>How does matching stay deterministic with several replicas?</b></summary>
-<br/>
-Each market is serialised by a Postgres advisory lock, so only one replica matches a given market at a time. Every execution gets a sequence number and a hash of its inputs, so a replay produces identical results.
-</details>
-
-<details>
-<summary><b>Can I try it without installing Java?</b></summary>
-<br/>
-Yes. Run <code>npm ci && npm run web:mock</code> and open http://localhost:3100. Any email signs you in.
-</details>
-
-## 🤝 Contributing
-
-Contributions, issues and ideas are welcome.
-
-1. Fork the repo and create a branch: `git checkout -b feat/amazing-thing`
-2. Follow the [coding standards](docs/coding-standards) and the [module boundaries](docs/module-boundaries/dependency-rules.md)
-3. Make sure `./gradlew test`, `npm run lint`, `npm run typecheck`, `npm test` and `npm run test:e2e` all pass
-4. Open a pull request with a clear description, and screenshots for UI changes
-
-> [!WARNING]
-> HELIUM is **not a licensed financial service**. Do not use it to hold real funds without an independent security audit, regulatory approval, and your own operational controls.
-
-## 📄 License
+## License
 
 Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for details.
 
 Charts use [TradingView Lightweight Charts™](https://github.com/tradingview/lightweight-charts). See [`THIRD_PARTY_NOTICES.md`](apps/web/THIRD_PARTY_NOTICES.md).
 
-<img src="docs/assets/divider.svg" alt="" width="100%" />
+HELIUM is an engineering project and is not operated as a licensed financial service.
 
 <div align="center">
 
+<br/>
+
 **Built by [D-vyesh](https://github.com/D-vyesh)**
-
-If HELIUM taught you something or saved you time, a ⭐ helps others find it.
-
-<sub>HELIUM is named after the element first found in the Sun's spectrum, from its yellow 587.6 nm emission line. That line is the glow in the banner, and the spectrum between each section.</sub>
-
-<br/><br/>
 
 <a href="#top">↑ back to top</a>
 

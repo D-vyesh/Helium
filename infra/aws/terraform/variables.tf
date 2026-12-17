@@ -51,3 +51,15 @@ variable "budget_alert_email" {
   type        = string
   default     = ""
 }
+
+variable "enable_kms_custody" {
+  description = "When true, creates a secp256k1 AWS KMS signing key (ETH hot wallet) and lets the k3s node role sign with it"
+  type        = bool
+  default     = false
+}
+
+variable "kms_eth_key_alias" {
+  description = "KMS alias for the ETH hot wallet signing key. Use this exact value as the custody Key Alias in Helium admin."
+  type        = string
+  default     = "alias/helium-eth-hot"
+}

@@ -285,6 +285,13 @@ resource "aws_instance" "k3s" {
   tags = {
     Name = "${var.project_name}-${var.environment}-k3s"
   }
+
+  lifecycle {
+    # data.aws_ami.ubuntu follows Canonical's newest image. Without this, every new Ubuntu
+    # release makes terraform plan replace this server (and its Postgres/Redis data).
+    # Upgrade the OS on purpose instead, by removing "ami" here for one apply.
+    ignore_changes = [ami]
+  }
 }
 
 resource "aws_eip" "k3s" {

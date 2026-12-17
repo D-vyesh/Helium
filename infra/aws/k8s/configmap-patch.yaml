@@ -33,12 +33,19 @@ data:
   MANAGEMENT_HEALTH_MAIL_ENABLED: "false"
   HELIUM_MARKET_DATA_LIVE_ENABLED: "true"
   HELIUM_MARKET_DATA_CACHE_TTL: "90s"
-  HELIUM_WALLET_CHAIN_MONITOR_ENABLED: "false"
-  HELIUM_WALLET_BUILDER_WORKER_ENABLED: "false"
-  HELIUM_CUSTODY_SIGNING_WORKER_ENABLED: "false"
-  HELIUM_WALLET_BROADCAST_WORKER_ENABLED: "false"
-  HELIUM_WALLET_CONFIRMATION_WORKER_ENABLED: "false"
-  HELIUM_WALLET_STUCK_MONITOR_ENABLED: "false"
+  # Real on-chain wallet (Ethereum Sepolia testnet, ETH + USDT_ERC20). See docs/runbooks/real-crypto-setup.md.
+  # Secrets (HELIUM_ETH_RPC_NODES) and HELIUM_ETH_CUSTODY_ADDRESS go into helium-backend-secrets via
+  # infra/aws/set-crypto-config.ps1, never into this file.
+  HELIUM_WALLET_CHAIN_MONITOR_ENABLED: "true"
+  HELIUM_WALLET_BUILDER_WORKER_ENABLED: "true"
+  HELIUM_CUSTODY_SIGNING_WORKER_ENABLED: "true"
+  HELIUM_WALLET_BROADCAST_WORKER_ENABLED: "true"
+  HELIUM_WALLET_CONFIRMATION_WORKER_ENABLED: "true"
+  HELIUM_WALLET_STUCK_MONITOR_ENABLED: "true"
+  # AWS KMS signs only from the hot-wallet key, so it cannot sweep user deposit addresses. Keep off.
+  HELIUM_WALLET_SWEEP_ENABLED: "false"
+  HELIUM_AWS_KMS_ENABLED: "true"
+  HELIUM_AWS_KMS_REGION: ap-southeast-2
   HELIUM_CORS_ALLOWED_ORIGIN_PATTERNS: "http://localhost:*,https://helium.divyesh.site,https://*.vercel.app"
   HELIUM_SECRETS_BACKEND: environment
   HELIUM_API_KEY_VERSION: v1
