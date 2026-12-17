@@ -15,6 +15,7 @@ import com.helium.core.wallet.infrastructure.blockchain.HdAddressGenerator;
 import jakarta.transaction.Transactional;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -90,16 +91,34 @@ public class HdWalletAdminController {
         if (sample == null || sample.isBlank()) {
             throw new WalletValidationException("xpub failed test address derivation");
         }
+        String cleanXpub = request.xpub().trim();
+        String btcParams = request.btcNetworkParams() != null && !request.btcNetworkParams().isBlank()
+            ? request.btcNetworkParams().trim().toUpperCase()
+            : "MAINNET";
+        String scheme = request.derivationScheme() != null && !request.derivationScheme().isBlank()
+            ? request.derivationScheme().trim().toUpperCase()
+            : ("BTC".equals(network) ? "BIP84_P2WPKH" : "BIP44_EVM");
+        String path = request.derivationPath() != null && !request.derivationPath().isBlank()
+            ? request.derivationPath().trim()
+            : defaultDerivationPath(network, btcParams);
+        Integer preservedIndex = hdWalletChainRepository.findByNetworkCode(network)
+            .filter(existing -> existing.xpub().equals(cleanXpub))
+            .map(HdWalletChain::currentIndex)
+            .orElse(null);
         hdWalletChainRepository.findByNetworkCode(network).ifPresent(hdWalletChainRepository::delete);
         hdWalletChainRepository.flush();
-        HdWalletChain saved = hdWalletChainRepository.save(new HdWalletChain(
+        HdWalletChain chain = new HdWalletChain(
             network,
-            request.xpub().trim(),
-            request.derivationPath().trim(),
-            request.derivationScheme() != null ? request.derivationScheme() : ("BTC".equals(network) ? "BIP84_P2WPKH" : "BIP44_EVM"),
-            request.btcNetworkParams() != null ? request.btcNetworkParams() : "MAINNET",
+            cleanXpub,
+            path,
+            scheme,
+            btcParams,
             request.watchWalletName()
-        ));
+        );
+        if (preservedIndex != null) {
+            chain.restoreCurrentIndex(preservedIndex);
+        }
+        HdWalletChain saved = hdWalletChainRepository.save(chain);
         auditService.record(WalletAuditEventType.HD_WALLET_CONFIGURED, saved.id(), actorId, network + " sample=" + sample);
         return new HdChainView(
             saved.id(),
@@ -124,6 +143,14 @@ public class HdWalletAdminController {
             imported,
             solAddressPoolService.availableCount(request.networkCode())
         );
+    }
+
+    @GetMapping("/networks")
+    public List<BlockchainNetworkAdminView> listNetworks() {
+        return networkRepository.findAll().stream()
+            .sorted(Comparator.comparing(BlockchainNetwork::networkCode))
+            .map(HdWalletAdminController::toNetworkView)
+            .toList();
     }
 
     @PutMapping("/networks/{networkCode}")
@@ -198,6 +225,13 @@ public class HdWalletAdminController {
             saved.id(), saved.assetCode(), saved.networkCode(), saved.hotAddress(), saved.coldAddress(),
             saved.maxHotBalance(), saved.targetHotBalance(), saved.minGasReserve(), saved.sweepEnabled()
         );
+    }
+
+    private static String defaultDerivationPath(String network, String btcParams) {
+        if ("BTC".equals(network) || network.startsWith("BTC_")) {
+            return "MAINNET".equalsIgnoreCase(btcParams) ? "m/84'/0'/0'/0" : "m/84'/1'/0'/0";
+        }
+        return "m/44'/60'/0'/0";
     }
 
     private static BlockchainNetworkAdminView toNetworkView(BlockchainNetwork n) {

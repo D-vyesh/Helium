@@ -41,17 +41,8 @@ public class EthereumNonceAllocator {
         UUID withdrawalId,
         BigInteger onChainPendingNonce
     ) {
-        String normalizedAddr = sourceAddress.trim().toLowerCase(Locale.ROOT);
-        jdbcTemplate.queryForList(
-            "select pg_advisory_xact_lock(hashtext('helium-eth-nonce:' || ?), ?)",
-            normalizedAddr,
-            (int) chainId
-        );
-        long onChain = onChainPendingNonce == null ? 0L : onChainPendingNonce.longValueExact();
-        long dbNext = leaseRepository.findMaxActiveNonce(normalizedAddr, chainId)
-            .map(maxNonce -> maxNonce + 1L)
-            .orElse(0L);
-        long allocated = Math.max(onChain, dbNext);
+        String normalizedAddr = normalizeAddress(sourceAddress);
+        long allocated = nextAvailableNonce(normalizedAddr, chainId, onChainPendingNonce);
         Instant now = clock.instant();
         leaseRepository.save(EthNonceLease.leaseForWithdrawal(
             normalizedAddr,
@@ -62,5 +53,44 @@ public class EthereumNonceAllocator {
             now.plus(LEASE_TTL)
         ));
         return BigInteger.valueOf(allocated);
+    }
+
+    /** Allocates a collision-free nonce for an EVM gas topup or sweep transaction using the same advisory lock. */
+    @Transactional
+    public BigInteger allocateSweepNonce(
+        String sourceAddress,
+        long chainId,
+        UUID sweepBatchId,
+        BigInteger onChainPendingNonce
+    ) {
+        String normalizedAddr = normalizeAddress(sourceAddress);
+        long allocated = nextAvailableNonce(normalizedAddr, chainId, onChainPendingNonce);
+        Instant now = clock.instant();
+        leaseRepository.save(EthNonceLease.leaseForSweep(
+            normalizedAddr,
+            chainId,
+            allocated,
+            sweepBatchId,
+            now,
+            now.plus(LEASE_TTL)
+        ));
+        return BigInteger.valueOf(allocated);
+    }
+
+    private long nextAvailableNonce(String normalizedAddr, long chainId, BigInteger onChainPendingNonce) {
+        jdbcTemplate.queryForList(
+            "select pg_advisory_xact_lock(hashtext('helium-eth-nonce:' || ?), ?)",
+            normalizedAddr,
+            (int) chainId
+        );
+        long onChain = onChainPendingNonce == null ? 0L : onChainPendingNonce.longValueExact();
+        long dbNext = leaseRepository.findMaxActiveNonce(normalizedAddr, chainId)
+            .map(maxNonce -> maxNonce + 1L)
+            .orElse(0L);
+        return Math.max(onChain, dbNext);
+    }
+
+    private static String normalizeAddress(String sourceAddress) {
+        return sourceAddress.trim().toLowerCase(Locale.ROOT);
     }
 }

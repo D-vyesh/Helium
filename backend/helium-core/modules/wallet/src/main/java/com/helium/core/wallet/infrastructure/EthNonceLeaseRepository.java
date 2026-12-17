@@ -18,4 +18,8 @@ public interface EthNonceLeaseRepository extends JpaRepository<EthNonceLease, UU
     List<EthNonceLease> findAllByWithdrawalId(UUID withdrawalId);
 
     Optional<EthNonceLease> findFirstByWithdrawalIdAndStatusInOrderByLeasedAtDesc(UUID withdrawalId, List<String> statuses);
+
+    Optional<EthNonceLease> findFirstBySweepBatchIdAndStatusInOrderByLeasedAtDesc(UUID sweepBatchId, List<String> statuses);
+
+    Optional<EthNonceLease> findFirstByTxHashAndStatusInOrderByLeasedAtDesc(String txHash, List<String> statuses);
 }

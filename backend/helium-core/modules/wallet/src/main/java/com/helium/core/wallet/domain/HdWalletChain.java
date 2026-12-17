@@ -76,6 +76,13 @@ public class HdWalletChain {
         return currentIndex++;
     }
 
+    public void restoreCurrentIndex(int index) {
+        if (index < 0) {
+            throw new WalletValidationException("currentIndex must be non-negative");
+        }
+        this.currentIndex = index;
+    }
+
     public UUID id() { return id; }
     public String networkCode() { return networkCode; }
     public String xpub() { return xpub; }

@@ -1,6 +1,7 @@
 package com.helium.core.wallet.application;
 
 import com.helium.core.wallet.domain.WalletValidationException;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -31,7 +32,16 @@ public class CustodyProviderRouter {
         return provider;
     }
 
+    public List<ProviderStatusView> providerStatuses() {
+        return providers.values().stream()
+            .sorted(Comparator.comparing(CustodyProvider::providerName))
+            .map(provider -> new ProviderStatusView(provider.providerName(), provider.isHealthy()))
+            .toList();
+    }
+
     private static String normalize(String providerName) {
         return providerName == null ? "" : providerName.trim().toUpperCase(Locale.ROOT);
     }
+
+    public record ProviderStatusView(String providerName, boolean healthy) {}
 }

@@ -407,6 +407,18 @@ function PendingWithdrawals({ rows }: Readonly<{ rows: WithdrawalRecord[] }>) {
 
 /* ---- Deposit ------------------------------------------------------------- */
 
+function formatDepositAddressError(error: unknown, networkName: string): { summary: string; isConfigurationIssue: boolean } {
+  const raw = errorMessage(error);
+  const lower = raw.toLowerCase();
+  if (lower.includes("hd wallet not configured") || lower.includes("no pre-provisioned ed25519")) {
+    return {
+      summary: `${networkName} deposit wallets are not initialized yet. An administrator must configure the HD wallet xpub (or address pool for Solana) under Admin → Custody & Ops before addresses can be generated.`,
+      isConfigurationIssue: true
+    };
+  }
+  return { summary: raw, isConfigurationIssue: false };
+}
+
 export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string }>) {
   const { options } = useWalletNetworkOptions();
   const depositOptions = options.filter((o) => o.depositEnabled);
@@ -424,9 +436,10 @@ export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string 
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.depositAddresses });
     },
-    onError: (error) => toast(errorMessage(error), "danger")
+    onError: (error) => toast(formatDepositAddressError(error, network.name).summary, "danger")
   });
   const address = (query.data ?? []).find((item) => item.asset === network.asset && item.network === network.network);
+  const createFailure = create.isError ? formatDepositAddressError(create.error, network.name) : null;
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -440,6 +453,7 @@ export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string 
             className="w-full"
             label="Asset to deposit"
             onChange={(value) => {
+              create.reset();
               setAsset(value);
               const nextNets = (depositOptions.length ? depositOptions : options).filter((o) => o.asset === value);
               if (nextNets[0]) setSelectedNetwork(nextNets[0].network);
@@ -451,7 +465,10 @@ export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string 
             <SegmentedControl
               className="w-full"
               label="Network"
-              onChange={(value) => setSelectedNetwork(value)}
+              onChange={(value) => {
+                create.reset();
+                setSelectedNetwork(value);
+              }}
               options={matchingNetworks.map((item) => ({ value: item.network, label: item.name }))}
               value={network.network}
             />
@@ -463,15 +480,25 @@ export function DepositPanel({ initialAsset }: Readonly<{ initialAsset?: string 
           ) : address ? (
             <AddressCard address={address} name={network.name} template={network.explorerTxUrlTemplate} />
           ) : (
-            <EmptyState
-              action={
-                <Button disabled={create.isPending} onClick={() => create.mutate({ asset: network.asset, network: network.network })}>
-                  {create.isPending ? "Creating…" : `Create ${network.asset} address`}
-                </Button>
-              }
-              detail={`You don't have a ${network.name} deposit address yet. It stays the same for every deposit once created.`}
-              title={`No ${network.asset} address yet`}
-            />
+            <div className="space-y-3">
+              {createFailure ? (
+                <Notice
+                  title={createFailure.isConfigurationIssue ? "Wallet setup required" : "Could not generate deposit address"}
+                  tone={createFailure.isConfigurationIssue ? "warning" : "danger"}
+                >
+                  {createFailure.summary}
+                </Notice>
+              ) : null}
+              <EmptyState
+                action={
+                  <Button disabled={create.isPending} onClick={() => create.mutate({ asset: network.asset, network: network.network })}>
+                    {create.isPending ? "Creating…" : `Create ${network.asset} address`}
+                  </Button>
+                }
+                detail={`You don't have a ${network.name} deposit address yet. It stays the same for every deposit once created.`}
+                title={`No ${network.asset} address yet`}
+              />
+            </div>
           )}
         </div>
       </Card>

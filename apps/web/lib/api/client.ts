@@ -6,11 +6,22 @@ import type {
   CreatedApiKey,
   WithdrawalAuthorizationView,
   AdminAuditRecord,
+  AdminBlockchainNetworkView,
   AdminBroadcastView,
   AdminCustodyKeyView,
+  AdminCustodyProviderStatusView,
+  AdminHdChainView,
+  AdminHdWalletOverviewResponse,
+  AdminHotColdPolicyView,
   AdminIncidentView,
   AdminMarketControl,
   AdminRpcHealthView,
+  BootstrapCustodyKeyBody,
+  ConfigureHdChainBody,
+  ImportSolPoolBody,
+  SolPoolImportResponse,
+  UpdateNetworkConfigBody,
+  UpsertHotColdPolicyBody,
   AuthSession,
   BackupCodesResponse,
   Balance,
@@ -231,6 +242,20 @@ export const heliumApi = {
   rejectWithdrawal: (withdrawalId: string, reason: string) =>
     request<WithdrawalView>(`${prefix}/admin/withdrawals/${encodeURIComponent(withdrawalId)}/reject`, { method: "POST", body: { reason } }),
   adminCustodyKeys: () => request<AdminCustodyKeyView[]>(`${prefix}/admin/custody/keys`),
+  adminCustodyProviders: () => request<AdminCustodyProviderStatusView[]>(`${prefix}/admin/custody/providers`),
+  adminBootstrapCustodyKey: (body: BootstrapCustodyKeyBody) =>
+    request<AdminCustodyKeyView>(`${prefix}/admin/custody/keys/bootstrap`, { method: "POST", body }),
+  adminHdWallets: () => request<AdminHdWalletOverviewResponse>(`${prefix}/admin/wallet/hd-chains`),
+  adminConfigureHdChain: (body: ConfigureHdChainBody) =>
+    request<AdminHdChainView>(`${prefix}/admin/wallet/hd-chains`, { method: "POST", body }),
+  adminImportSolPool: (body: ImportSolPoolBody) =>
+    request<SolPoolImportResponse>(`${prefix}/admin/wallet/address-pool`, { method: "POST", body }),
+  adminWalletNetworks: () => request<AdminBlockchainNetworkView[]>(`${prefix}/admin/wallet/networks`),
+  adminUpdateWalletNetwork: (networkCode: string, body: UpdateNetworkConfigBody) =>
+    request<AdminBlockchainNetworkView>(`${prefix}/admin/wallet/networks/${encodeURIComponent(networkCode)}`, { method: "PUT", body }),
+  adminHotColdPolicies: () => request<AdminHotColdPolicyView[]>(`${prefix}/admin/wallet/hot-cold-policies`),
+  adminUpsertHotColdPolicy: (body: UpsertHotColdPolicyBody) =>
+    request<AdminHotColdPolicyView>(`${prefix}/admin/wallet/hot-cold-policies`, { method: "PUT", body }),
   adminBroadcasts: () => request<AdminBroadcastView[]>(`${prefix}/admin/broadcasts`),
   adminStuckBroadcasts: () => request<AdminBroadcastView[]>(`${prefix}/admin/stuck-transactions`),
   adminRpcHealth: () => request<AdminRpcHealthView>(`${prefix}/admin/blockchain/health`),

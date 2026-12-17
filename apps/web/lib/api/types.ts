@@ -300,6 +300,115 @@ export type AdminIncidentView = {
   resolutionNotes: string | null;
 };
 
+export type AdminHdChainView = {
+  id: string;
+  networkCode: string;
+  derivationPath: string;
+  derivationScheme: string;
+  btcNetworkParams: string;
+  watchWalletName: string | null;
+  currentIndex: number;
+  maskedXpub: string;
+};
+
+export type AdminHdWalletOverviewResponse = {
+  chains: AdminHdChainView[];
+  availableSolPool: number;
+  availableUsdtSplPool: number;
+};
+
+export type ConfigureHdChainBody = {
+  networkCode: string;
+  xpub: string;
+  derivationPath?: string;
+  derivationScheme?: string;
+  btcNetworkParams?: string;
+  watchWalletName?: string;
+};
+
+export type SolPoolEntrySeed = {
+  address: string;
+  keyAlias: string;
+  keyVersion?: string;
+  derivationIndex?: number;
+};
+
+export type ImportSolPoolBody = {
+  networkCode: string;
+  custodyProvider: string;
+  entries: SolPoolEntrySeed[];
+};
+
+export type SolPoolImportResponse = {
+  networkCode: string;
+  importedCount: number;
+  availableCount: number;
+};
+
+export type AdminCustodyProviderStatusView = {
+  providerName: string;
+  healthy: boolean;
+};
+
+export type BootstrapCustodyKeyBody = {
+  assetCode: string;
+  keyAlias: string;
+  keyVersion?: string;
+  provider: string;
+  algorithm: string;
+  publicKeyHex?: string;
+};
+
+export type AdminBlockchainNetworkView = {
+  networkCode: string;
+  assetCode: string;
+  networkFamily: string;
+  expectedChainId: string | null;
+  tokenContractAddress: string | null;
+  tokenDecimals: number | null;
+  depositEnabled: boolean;
+  withdrawalEnabled: boolean;
+  sweepEnabled: boolean;
+  minSweepAmount: number;
+  withdrawalFee: number;
+  explorerTxUrlTemplate: string | null;
+};
+
+export type UpdateNetworkConfigBody = {
+  expectedChainId?: string | null;
+  tokenContractAddress?: string | null;
+  tokenDecimals?: number | null;
+  depositEnabled: boolean;
+  withdrawalEnabled: boolean;
+  sweepEnabled: boolean;
+  minSweepAmount: string;
+  withdrawalFee: string;
+  explorerTxUrlTemplate?: string | null;
+};
+
+export type AdminHotColdPolicyView = {
+  id: string;
+  assetCode: string;
+  networkCode: string;
+  hotAddress: string;
+  coldAddress: string;
+  maxHotBalance: number;
+  targetHotBalance: number;
+  minGasReserve: number;
+  sweepEnabled: boolean;
+};
+
+export type UpsertHotColdPolicyBody = {
+  assetCode: string;
+  networkCode: string;
+  hotAddress: string;
+  coldAddress: string;
+  maxHotBalance: string;
+  targetHotBalance: string;
+  minGasReserve: string;
+  sweepEnabled: boolean;
+};
+
 /** WalletApiController.WithdrawalRequest (request body) */
 export type WithdrawalRequestBody = {
   clientRequestId: string;

@@ -62,12 +62,14 @@ public class BitcoinTransactionBuilder implements UnsignedTransactionBuilder {
         };
         BigDecimal feeRateBtcPerKvB = bitcoinRpcClient.estimateFeeBtcPerKilobyte(targetBlocks);
         long lockTime = bitcoinRpcClient.getBlockCount();
+        HdWalletChain btcChain = hdWalletChainRepository == null
+            ? null
+            : hdWalletChainRepository.findByNetworkCode("BTC").orElse(null);
+        String watchWalletName = btcChain == null ? null : btcChain.watchWalletName();
+        String networkProfile = btcChain == null ? "MAINNET" : btcChain.btcNetworkParams();
         BitcoinRpcClient.FundedPsbt psbt = bitcoinRpcClient.createFundedPsbt(
-            withdrawal.destinationAddress(), withdrawal.amount(), feeRateBtcPerKvB, lockTime
+            watchWalletName, withdrawal.destinationAddress(), withdrawal.amount(), feeRateBtcPerKvB, lockTime
         );
-        String networkProfile = hdWalletChainRepository == null
-            ? "MAINNET"
-            : hdWalletChainRepository.findByNetworkCode("BTC").map(HdWalletChain::btcNetworkParams).orElse("MAINNET");
         recordInputUtxoLocks(psbt.psbt(), withdrawal, networkProfile);
         return new UnsignedTransactionDraft(
             "PSBT",

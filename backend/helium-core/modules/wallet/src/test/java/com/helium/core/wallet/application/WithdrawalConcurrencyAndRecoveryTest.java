@@ -76,6 +76,10 @@ class WithdrawalConcurrencyAndRecoveryTest {
         verify(leaseRepo).save(saved.capture());
         assertThat(saved.getValue().nonce()).isEqualTo(15L);
         assertThat(saved.getValue().status()).isEqualTo("LEASED");
+
+        UUID sweepId = UUID.randomUUID();
+        BigInteger sweepNonce = allocator.allocateSweepNonce(source, 1L, sweepId, BigInteger.valueOf(10L));
+        assertThat(sweepNonce).isEqualTo(BigInteger.valueOf(15L));
     }
 
     @Test

@@ -129,6 +129,17 @@ helium:
         enabled: ${HELIUM_AWS_KMS_ENABLED:false}
         region: ${HELIUM_AWS_KMS_REGION:us-east-1}
         endpoint: ${HELIUM_AWS_KMS_ENDPOINT:}
+      remote:
+        url: ${HELIUM_REMOTE_CUSTODY_URL:}
+        token: ${HELIUM_REMOTE_CUSTODY_TOKEN:}
+        health-path: ${HELIUM_REMOTE_CUSTODY_HEALTH_PATH:/health}
+      local-dev:
+        enabled: ${HELIUM_LOCAL_DEV_CUSTODY_ENABLED:false}
+        btc-xprv: ${HELIUM_LOCAL_DEV_BTC_XPRV:}
+        btc-network: ${HELIUM_LOCAL_DEV_BTC_NETWORK:TESTNET3}
+        eth-xprv: ${HELIUM_LOCAL_DEV_ETH_XPRV:}
+        eth-hot-private-key: ${HELIUM_LOCAL_DEV_ETH_HOT_KEY:}
+        sol-secret: ${HELIUM_LOCAL_DEV_SOL_SECRET:}
       offline:
         response-directory: ${HELIUM_OFFLINE_CUSTODY_RESPONSE_DIRECTORY:}
       signing:

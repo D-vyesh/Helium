@@ -36,6 +36,29 @@ public class KeyRotationService {
         this.clock = clock;
     }
 
+    /**
+     * Registers the initial ACTIVE custody key for an asset when none exists yet.
+     * Live rotations once an ACTIVE key exists must go through maker/checker governance.
+     */
+    @Transactional
+    public CustodyKey bootstrapInitialKey(
+        String assetCode,
+        String keyAlias,
+        String keyVersion,
+        String provider,
+        SigningAlgorithm algorithm,
+        String publicKeyHex,
+        String actorId
+    ) {
+        String asset = Asset.normalizeCode(assetCode);
+        if (custodyKeyRepository.findByAssetCodeAndStatus(asset, CustodyKeyStatus.ACTIVE).isPresent()) {
+            throw new WalletValidationException(
+                "an ACTIVE custody key already exists for " + asset + "; use governance CUSTODY_KEY_ROTATION to rotate live keys"
+            );
+        }
+        return rotateActiveKey(asset, keyAlias, keyVersion, provider, algorithm, publicKeyHex, actorId);
+    }
+
     @Transactional
     public CustodyKey rotateActiveKey(
         String assetCode,

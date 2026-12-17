@@ -64,11 +64,16 @@ public class BitcoinRpcClient {
     }
 
     public String sendRawTransaction(byte[] signedTx) {
+        return sendRawTransaction(null, signedTx);
+    }
+
+    public String sendRawTransaction(String walletOverride, byte[] signedTx) {
         String hex = rawTransactionHex(signedTx);
+        String walletName = effectiveWallet(walletOverride);
         return circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
             log.debug("Executing sendrawtransaction on node {}", nodeUrl);
             try {
-                return rpc(nodeUrl, defaultWalletName, "sendrawtransaction", List.of(hex)).asText();
+                return rpc(nodeUrl, walletName, "sendrawtransaction", List.of(hex)).asText();
             } catch (BitcoinRpcException ex) {
                 if (ex.code() == -27 || (ex.getMessage() != null && ex.getMessage().toLowerCase(Locale.ROOT).contains("already in block chain"))) {
                     return computeTxIdFromHex(hex);
@@ -79,8 +84,13 @@ public class BitcoinRpcClient {
     }
 
     public FinalizedPsbt finalizePsbt(String signedPsbt) {
+        return finalizePsbt(null, signedPsbt);
+    }
+
+    public FinalizedPsbt finalizePsbt(String walletOverride, String signedPsbt) {
+        String walletName = effectiveWallet(walletOverride);
         return circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
-            JsonNode result = rpc(nodeUrl, defaultWalletName, "finalizepsbt", List.<Object>of(
+            JsonNode result = rpc(nodeUrl, walletName, "finalizepsbt", List.<Object>of(
                 BlockchainRpcText.require(signedPsbt, "signedPsbt"),
                 true
             ));
@@ -237,11 +247,21 @@ public class BitcoinRpcClient {
         }, 1_000);
     }
 
+    public FundedPsbt createFundedPsbt(String destinationAddress, BigDecimal amount, BigDecimal feeRateBtcPerKilobyte, long lockTime) {
+        return createFundedPsbt(null, destinationAddress, amount, feeRateBtcPerKilobyte, lockTime);
+    }
+
     /**
      * Builds an unsigned, funded PSBT in the configured Bitcoin Core wallet. Converts BTC/kvB to
      * sat/vB for Bitcoin Core's "fee_rate" parameter and locks selected UTXOs against double-spends.
      */
-    public FundedPsbt createFundedPsbt(String destinationAddress, BigDecimal amount, BigDecimal feeRateBtcPerKilobyte, long lockTime) {
+    public FundedPsbt createFundedPsbt(
+        String walletOverride,
+        String destinationAddress,
+        BigDecimal amount,
+        BigDecimal feeRateBtcPerKilobyte,
+        long lockTime
+    ) {
         if (amount.compareTo(MIN_NATIVE_SEGWIT_DUST_BTC) < 0) {
             throw new IllegalArgumentException("BTC withdrawal amount is below the native SegWit dust threshold");
         }
@@ -255,6 +275,7 @@ public class BitcoinRpcClient {
             .multiply(new BigDecimal("100000"))
             .max(BigDecimal.ONE)
             .setScale(3, java.math.RoundingMode.UP);
+        String walletName = effectiveWallet(walletOverride);
         return circuitBreaker.executeWithFailover("BTC", nodeUrl -> {
             Map<String, Object> options = new java.util.LinkedHashMap<>();
             options.put("add_inputs", true);
@@ -263,7 +284,7 @@ public class BitcoinRpcClient {
             options.put("replaceable", true);
             options.put("change_type", "bech32");
             options.put("fee_rate", satPerVbyte);
-            JsonNode result = rpc(nodeUrl, defaultWalletName, "walletcreatefundedpsbt", List.<Object>of(
+            JsonNode result = rpc(nodeUrl, walletName, "walletcreatefundedpsbt", List.<Object>of(
                 List.of(),
                 Map.of(destinationAddress, amount),
                 lockTime,
@@ -281,6 +302,13 @@ public class BitcoinRpcClient {
                 lockTime
             );
         });
+    }
+
+    private String effectiveWallet(String walletOverride) {
+        if (walletOverride != null && !walletOverride.isBlank()) {
+            return walletOverride.trim();
+        }
+        return defaultWalletName;
     }
 
     private JsonNode rpc(String nodeUrl, String method, List<Object> params) throws Exception {

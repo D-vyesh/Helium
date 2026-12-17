@@ -107,5 +107,7 @@ public class EthNonceLease {
     public long chainId() { return chainId; }
     public long nonce() { return nonce; }
     public UUID withdrawalId() { return withdrawalId; }
+    public UUID sweepBatchId() { return sweepBatchId; }
+    public String txHash() { return txHash; }
     public String status() { return status; }
 }

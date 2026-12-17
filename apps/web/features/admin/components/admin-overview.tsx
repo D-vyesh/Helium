@@ -14,6 +14,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
 import { pairLabel } from "@/features/market-data/hooks";
+import { WalletCustodySetupPanel } from "./wallet-custody-setup";
 import { heliumApi } from "@/lib/api/client";
 import { errorMessage } from "@/lib/api/errors";
 import type {
@@ -416,6 +417,8 @@ function CustodyOpsPanel({
         <Stat label="Active Custody Keys" value={keys.filter((k) => k.status === "ACTIVE").length} />
         <Stat label="Stuck Broadcasts" value={<span className={stuck.length ? "text-warning" : undefined}>{stuck.length}</span>} />
       </section>
+
+      <WalletCustodySetupPanel existingKeys={keys} />
 
       <Card>
         <CardHeader>

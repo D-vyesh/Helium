@@ -12,6 +12,7 @@ import com.helium.core.wallet.domain.CustodyKey;
 import com.helium.core.wallet.domain.CustodyKeyStatus;
 import com.helium.core.wallet.domain.Deposit;
 import com.helium.core.wallet.domain.DepositAddress;
+import com.helium.core.wallet.domain.EthNonceLease;
 import com.helium.core.wallet.domain.GasTopup;
 import com.helium.core.wallet.domain.HotColdPolicy;
 import com.helium.core.wallet.domain.SigningAlgorithm;
@@ -22,6 +23,7 @@ import com.helium.core.wallet.infrastructure.BlockchainNetworkRepository;
 import com.helium.core.wallet.infrastructure.CustodyKeyRepository;
 import com.helium.core.wallet.infrastructure.DepositAddressRepository;
 import com.helium.core.wallet.infrastructure.DepositRepository;
+import com.helium.core.wallet.infrastructure.EthNonceLeaseRepository;
 import com.helium.core.wallet.infrastructure.GasTopupRepository;
 import com.helium.core.wallet.infrastructure.HotColdPolicyRepository;
 import com.helium.core.wallet.infrastructure.SweepBatchRepository;
@@ -41,6 +43,7 @@ import java.util.UUID;
 import org.bitcoinj.core.Base58;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -79,6 +82,8 @@ public class DepositSweepService {
     private final WalletLedgerAccounts ledgerAccounts;
     private final LedgerPostingPort ledgerPostingPort;
     private final WalletAuditService auditService;
+    private final EthereumNonceAllocator nonceAllocator;
+    private final EthNonceLeaseRepository ethNonceLeaseRepository;
     private final Clock clock;
     private final String ethCustodyAddress;
 
@@ -100,6 +105,35 @@ public class DepositSweepService {
         Clock clock,
         @Value("${helium.wallet.custody.eth.from-address:}") String ethCustodyAddress
     ) {
+        this(
+            networkRepository, policyRepository, depositRepository, depositAddressRepository,
+            sweepBatchRepository, sweepItemRepository, gasTopupRepository, custodyKeyRepository,
+            custodyProviderRouter, ethereumRpcClient, solanaRpcClient, ledgerAccounts,
+            ledgerPostingPort, auditService, null, null, clock, ethCustodyAddress
+        );
+    }
+
+    @Autowired
+    public DepositSweepService(
+        BlockchainNetworkRepository networkRepository,
+        HotColdPolicyRepository policyRepository,
+        DepositRepository depositRepository,
+        DepositAddressRepository depositAddressRepository,
+        SweepBatchRepository sweepBatchRepository,
+        SweepItemRepository sweepItemRepository,
+        GasTopupRepository gasTopupRepository,
+        CustodyKeyRepository custodyKeyRepository,
+        CustodyProviderRouter custodyProviderRouter,
+        EthereumRpcClient ethereumRpcClient,
+        SolanaRpcClient solanaRpcClient,
+        WalletLedgerAccounts ledgerAccounts,
+        LedgerPostingPort ledgerPostingPort,
+        WalletAuditService auditService,
+        EthereumNonceAllocator nonceAllocator,
+        EthNonceLeaseRepository ethNonceLeaseRepository,
+        Clock clock,
+        @Value("${helium.wallet.custody.eth.from-address:}") String ethCustodyAddress
+    ) {
         this.networkRepository = networkRepository;
         this.policyRepository = policyRepository;
         this.depositRepository = depositRepository;
@@ -114,6 +148,8 @@ public class DepositSweepService {
         this.ledgerAccounts = ledgerAccounts;
         this.ledgerPostingPort = ledgerPostingPort;
         this.auditService = auditService;
+        this.nonceAllocator = nonceAllocator;
+        this.ethNonceLeaseRepository = ethNonceLeaseRepository;
         this.clock = clock;
         this.ethCustodyAddress = ethCustodyAddress == null ? "" : ethCustodyAddress.trim();
     }
@@ -202,7 +238,9 @@ public class DepositSweepService {
             recordVirtualConsolidation(network, policy, sourceAddress, deposits, totalAmount);
             return;
         }
-        CustodyKey hotKey = custodyKeyRepository.findByAssetCodeAndStatus("ETH", CustodyKeyStatus.ACTIVE).orElse(null);
+        CustodyKey hotKey = custodyKeyRepository.findByAssetCodeAndStatus(network.assetCode(), CustodyKeyStatus.ACTIVE)
+            .or(() -> custodyKeyRepository.findByAssetCodeAndStatus("ETH", CustodyKeyStatus.ACTIVE))
+            .orElse(null);
         if (hotKey == null) {
             return;
         }
@@ -301,9 +339,12 @@ public class DepositSweepService {
         ));
         try {
             EthereumRpcClient.Eip1559BuildData feeData = ethereumRpcClient.transactionData(ethCustodyAddress, targetAddress, topupWei);
+            BigInteger nonce = nonceAllocator != null
+                ? nonceAllocator.allocateSweepNonce(ethCustodyAddress, feeData.chainId().longValueExact(), topup.id(), feeData.nonce())
+                : feeData.nonce();
             RawTransaction tx = RawTransaction.createEtherTransaction(
                 feeData.chainId().longValueExact(),
-                feeData.nonce(),
+                nonce,
                 NATIVE_ETH_SWEEP_GAS_LIMIT,
                 targetAddress,
                 topupWei,
@@ -323,9 +364,11 @@ public class DepositSweepService {
             );
             byte[] signedTx = EthereumEip1559SignatureAssembler.rlpEncodeSignedEip1559(tx, signatureData);
             String txHash = ethereumRpcClient.sendRawTransaction(Numeric.toHexString(signedTx));
+            markSweepNonceBroadcasted(topup.id(), txHash);
             topup.markBroadcasted(txHash);
             auditService.record(WalletAuditEventType.GAS_TOPUP_SENT, topup.id(), SWEEP_ACTOR, txHash);
         } catch (RuntimeException ex) {
+            releaseSweepNonce(topup.id());
             topup.markFailed(ex.getMessage() == null ? "gas topup failed" : ex.getMessage());
         }
     }
@@ -394,11 +437,47 @@ public class DepositSweepService {
                 long confirmations = ethereumRpcClient.getConfirmations(topup.txHash());
                 if (confirmations >= 1) {
                     topup.markConfirmed(clock.instant());
+                    confirmSweepNonce(topup.id(), topup.txHash());
                 }
             } catch (RuntimeException ignored) {
                 // retry on next cycle
             }
         }
+    }
+
+    private void markSweepNonceBroadcasted(UUID sweepBatchId, String txHash) {
+        if (ethNonceLeaseRepository == null) {
+            return;
+        }
+        ethNonceLeaseRepository.findFirstBySweepBatchIdAndStatusInOrderByLeasedAtDesc(sweepBatchId, List.of("LEASED"))
+            .ifPresent(lease -> {
+                lease.markBroadcasted(txHash);
+                ethNonceLeaseRepository.save(lease);
+            });
+    }
+
+    private void releaseSweepNonce(UUID sweepBatchId) {
+        if (ethNonceLeaseRepository == null) {
+            return;
+        }
+        ethNonceLeaseRepository.findFirstBySweepBatchIdAndStatusInOrderByLeasedAtDesc(sweepBatchId, List.of("LEASED"))
+            .ifPresent(lease -> {
+                lease.markReleased(clock.instant());
+                ethNonceLeaseRepository.save(lease);
+            });
+    }
+
+    private void confirmSweepNonce(UUID sweepBatchId, String txHash) {
+        if (ethNonceLeaseRepository == null) {
+            return;
+        }
+        ethNonceLeaseRepository.findFirstBySweepBatchIdAndStatusInOrderByLeasedAtDesc(sweepBatchId, List.of("BROADCASTED", "LEASED"))
+            .or(() -> txHash == null ? java.util.Optional.empty()
+                : ethNonceLeaseRepository.findFirstByTxHashAndStatusInOrderByLeasedAtDesc(txHash, List.of("BROADCASTED", "LEASED")))
+            .ifPresent(lease -> {
+                lease.markConfirmed(clock.instant());
+                ethNonceLeaseRepository.save(lease);
+            });
     }
 
     private void postSweepLedger(

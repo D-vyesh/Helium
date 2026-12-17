@@ -152,6 +152,16 @@ class ProductionReadinessValidatorTest {
             .hasMessageContaining("HELIUM_EMAIL_RESEND_API_KEY");
     }
 
+    @Test
+    void productionAndStagingRejectLocalDevCustodyProviderFlag() {
+        MockEnvironment environment = baseValidProductionEnv()
+            .withProperty("HELIUM_SMTP_HOST", "smtp.gmail.com")
+            .withProperty("helium.wallet.custody.local-dev.enabled", "true");
+
+        assertThatThrownBy(() -> new ProductionReadinessValidator(environment).run(new DefaultApplicationArguments(new String[0])))
+            .hasMessageContaining("helium.wallet.custody.local-dev.enabled");
+    }
+
     private static MockEnvironment baseValidProductionEnv() {
         return new MockEnvironment()
             .withProperty("HELIUM_JWT_SECRET", "a-secure-production-jwt-secret-that-is-long-enough")

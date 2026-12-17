@@ -8,15 +8,12 @@ import com.helium.core.wallet.domain.CustodyKey;
 import com.helium.core.wallet.domain.SigningAlgorithm;
 import com.helium.core.wallet.domain.UnsignedTransaction;
 import com.helium.core.wallet.domain.WalletValidationException;
-import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.bitcoinj.core.Coin;
@@ -38,7 +35,6 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssembler {
-    private static final byte[] PSBT_MAGIC = new byte[] { 0x70, 0x73, 0x62, 0x74, (byte) 0xff };
     private static final BigInteger SECP256K1_N = ECKey.CURVE.getN();
     private static final BigInteger HALF_CURVE_ORDER = ECKey.HALF_CURVE_ORDER;
 
@@ -67,8 +63,10 @@ public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssemb
         if (psbtBase64 == null || psbtBase64.isBlank()) {
             throw new WalletValidationException("BTC unsigned transaction is missing its PSBT");
         }
-        byte[] psbtBytes = decodePsbtBytes(psbtBase64);
+        byte[] psbtBytes = Bip174Psbt.decodeBase64(psbtBase64);
         if (custodyKey.algorithm() == SigningAlgorithm.BTC_PSBT) {
+            NetworkParameters params = detectParams(unsignedTransaction.metadata());
+            String metadataJson = buildPsbtMetadata(psbtBytes, params, unsignedTransaction.metadata());
             return new SigningRequest(
                 "BTC",
                 unsignedTransaction.withdrawalId(),
@@ -78,7 +76,7 @@ public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssemb
                 custodyKey.keyAlias(),
                 custodyKey.keyVersion(),
                 custodyKey.algorithm(),
-                "{\"format\":\"PSBT\"}"
+                metadataJson
             );
         }
 
@@ -87,7 +85,7 @@ public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssemb
             throw new WalletValidationException("BTC custody key with SECP256K1_ECDSA requires compressed 33-byte publicKeyHex");
         }
         NetworkParameters params = detectParams(unsignedTransaction.metadata());
-        ParsedPsbt parsed = parsePsbt(psbtBytes, params);
+        Bip174Psbt.ParsedPsbt parsed = Bip174Psbt.parse(psbtBytes, params);
         List<String> inputDigestsHex = new ArrayList<>();
         byte[] compressedPubKey = normalizeCompressedPubKey(custodyKey.publicKeyHex());
         byte[] pubKeyHash = org.bitcoinj.core.Utils.sha256hash160(compressedPubKey);
@@ -127,24 +125,24 @@ public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssemb
             if (signedPayload == null || signedPayload.isBlank()) {
                 throw new WalletValidationException("custody provider did not return a signed BTC PSBT payload");
             }
-            byte[] psbtBytes = decodePsbtBytes(signedPayload);
+            byte[] psbtBytes = Bip174Psbt.decodeBase64(signedPayload);
             NetworkParameters params = detectParams(unsignedTransaction.metadata());
-            ParsedPsbt signedPsbt = parsePsbt(psbtBytes, params);
-            ParsedPsbt unsignedPsbt = parsePsbt(decodePsbtBytes(unsignedTransaction.psbt()), params);
+            Bip174Psbt.ParsedPsbt signedPsbt = Bip174Psbt.parse(psbtBytes, params);
+            Bip174Psbt.ParsedPsbt unsignedPsbt = Bip174Psbt.parse(Bip174Psbt.decodeBase64(unsignedTransaction.psbt()), params);
             verifyOutputsPreserved(unsignedPsbt.tx(), signedPsbt.tx());
             return new SignedTransactionDraft(
                 "SIGNED_PSBT",
                 Base64.getEncoder().encodeToString(psbtBytes),
-                CryptoEncoding.sha256Hex(decodePsbtBytes(unsignedTransaction.psbt())),
+                CryptoEncoding.sha256Hex(Bip174Psbt.decodeBase64(unsignedTransaction.psbt())),
                 signingResult.signature(),
                 custodyKey.algorithm()
             );
         }
 
         // Raw ECDSA signature injection into BIP-174 PSBT_IN_PARTIAL_SIG
-        byte[] unsignedPsbtBytes = decodePsbtBytes(unsignedTransaction.psbt());
+        byte[] unsignedPsbtBytes = Bip174Psbt.decodeBase64(unsignedTransaction.psbt());
         NetworkParameters params = detectParams(unsignedTransaction.metadata());
-        ParsedPsbt parsed = parsePsbt(unsignedPsbtBytes, params);
+        Bip174Psbt.ParsedPsbt parsed = Bip174Psbt.parse(unsignedPsbtBytes, params);
         byte[] compressedPubKey = normalizeCompressedPubKey(custodyKey.publicKeyHex());
         List<String> inputSignatures = parseMultiInputSignatures(signingResult.signature());
         if (inputSignatures.size() != parsed.inputs().size()) {
@@ -158,10 +156,10 @@ public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssemb
             byte[] partialSigKey = new byte[1 + compressedPubKey.length];
             partialSigKey[0] = 0x02; // PSBT_IN_PARTIAL_SIG
             System.arraycopy(compressedPubKey, 0, partialSigKey, 1, compressedPubKey.length);
-            parsed.inputs().get(i).put(new ByteKey(partialSigKey), derLowS);
+            parsed.inputs().get(i).put(new Bip174Psbt.ByteKey(partialSigKey), derLowS);
         }
 
-        byte[] updatedPsbt = serializePsbt(parsed);
+        byte[] updatedPsbt = Bip174Psbt.serialize(parsed);
         return new SignedTransactionDraft(
             "SIGNED_PSBT",
             Base64.getEncoder().encodeToString(updatedPsbt),
@@ -169,6 +167,58 @@ public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssemb
             signingResult.signature(),
             custodyKey.algorithm()
         );
+    }
+
+    private String buildPsbtMetadata(byte[] psbtBytes, NetworkParameters params, String unsignedMetadata) {
+        try {
+            Bip174Psbt.ParsedPsbt parsed = Bip174Psbt.parse(psbtBytes, params);
+            ObjectNode meta = objectMapper.createObjectNode();
+            meta.put("format", "PSBT");
+            meta.put("networkParams", networkProfileName(params));
+            ArrayNode derivations = meta.putArray("inputDerivations");
+            for (int i = 0; i < parsed.inputs().size(); i++) {
+                for (Map.Entry<Bip174Psbt.ByteKey, byte[]> entry : parsed.inputs().get(i).entrySet()) {
+                    byte[] key = entry.getKey().bytes();
+                    if (key.length > 1 && key[0] == 0x06) {
+                        byte[] val = entry.getValue();
+                        if (val.length >= 4 && (val.length - 4) % 4 == 0) {
+                            ObjectNode item = derivations.addObject();
+                            item.put("inputIndex", i);
+                            item.put("pubkeyHex", CryptoEncoding.hex(Arrays.copyOfRange(key, 1, key.length)));
+                            item.put("fingerprintHex", CryptoEncoding.hex(Arrays.copyOfRange(val, 0, 4)));
+                            item.put("path", formatBip32Path(val));
+                        }
+                    }
+                }
+            }
+            return meta.toString();
+        } catch (RuntimeException ignored) {
+            return unsignedMetadata != null && !unsignedMetadata.isBlank() ? unsignedMetadata : "{\"format\":\"PSBT\"}";
+        }
+    }
+
+    private static String networkProfileName(NetworkParameters params) {
+        if (params instanceof RegTestParams) {
+            return "REGTEST";
+        }
+        if (params instanceof TestNet3Params) {
+            return "TESTNET3";
+        }
+        return "MAINNET";
+    }
+
+    private static String formatBip32Path(byte[] value) {
+        StringBuilder path = new StringBuilder("m");
+        for (int offset = 4; offset + 4 <= value.length; offset += 4) {
+            int child = ByteBuffer.wrap(value, offset, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+            boolean hardened = (child & 0x80000000) != 0;
+            long index = Integer.toUnsignedLong(child & 0x7fffffff);
+            path.append('/').append(index);
+            if (hardened) {
+                path.append('\'');
+            }
+        }
+        return path.toString();
     }
 
     private List<String> parseMultiInputSignatures(String signaturePayload) {
@@ -247,168 +297,5 @@ public class BitcoinPsbtSignatureAssembler implements TransactionSignatureAssemb
             }
         }
         return MainNetParams.get();
-    }
-
-    private static byte[] decodePsbtBytes(String base64) {
-        byte[] bytes;
-        try {
-            bytes = Base64.getDecoder().decode(base64.trim());
-        } catch (IllegalArgumentException ex) {
-            throw new WalletValidationException("Invalid BTC PSBT Base64: " + ex.getMessage());
-        }
-        if (bytes.length < 5) {
-            throw new WalletValidationException("Invalid BTC PSBT length");
-        }
-        for (int i = 0; i < PSBT_MAGIC.length; i++) {
-            if (bytes[i] != PSBT_MAGIC[i]) {
-                throw new WalletValidationException("Invalid BTC PSBT magic header");
-            }
-        }
-        return bytes;
-    }
-
-    private static ParsedPsbt parsePsbt(byte[] bytes, NetworkParameters params) {
-        ByteReader reader = new ByteReader(bytes, PSBT_MAGIC.length);
-        Map<ByteKey, byte[]> globals = reader.readMap();
-        byte[] txBytes = globals.get(new ByteKey(new byte[] { 0x00 }));
-        if (txBytes == null) {
-            throw new WalletValidationException("PSBT global unsigned transaction (key 0x00) is missing");
-        }
-        Transaction tx = new Transaction(params, txBytes);
-        List<Map<ByteKey, byte[]>> inputs = new ArrayList<>();
-        for (int i = 0; i < tx.getInputs().size(); i++) {
-            inputs.add(reader.readMap());
-        }
-        List<Map<ByteKey, byte[]>> outputs = new ArrayList<>();
-        for (int i = 0; i < tx.getOutputs().size(); i++) {
-            outputs.add(reader.readMap());
-        }
-        return new ParsedPsbt(tx, globals, inputs, outputs);
-    }
-
-    private static byte[] serializePsbt(ParsedPsbt parsed) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.writeBytes(PSBT_MAGIC);
-        writeMap(out, parsed.globals());
-        for (Map<ByteKey, byte[]> input : parsed.inputs()) {
-            writeMap(out, input);
-        }
-        for (Map<ByteKey, byte[]> output : parsed.outputs()) {
-            writeMap(out, output);
-        }
-        return out.toByteArray();
-    }
-
-    private static void writeMap(ByteArrayOutputStream out, Map<ByteKey, byte[]> map) {
-        for (Map.Entry<ByteKey, byte[]> entry : map.entrySet()) {
-            byte[] key = entry.getKey().bytes();
-            writeCompactSize(out, key.length);
-            out.writeBytes(key);
-            byte[] val = entry.getValue();
-            writeCompactSize(out, val.length);
-            out.writeBytes(val);
-        }
-        out.write(0x00);
-    }
-
-    private static void writeCompactSize(ByteArrayOutputStream out, int size) {
-        if (size < 0xfd) {
-            out.write(size);
-        } else if (size <= 0xffff) {
-            out.write(0xfd);
-            out.write(size & 0xff);
-            out.write((size >>> 8) & 0xff);
-        } else {
-            out.write(0xfe);
-            out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(size).array(), 0, 4);
-        }
-    }
-
-    private record ParsedPsbt(
-        Transaction tx,
-        Map<ByteKey, byte[]> globals,
-        List<Map<ByteKey, byte[]>> inputs,
-        List<Map<ByteKey, byte[]>> outputs
-    ) {
-        Coin inputAmount(int index, NetworkParameters params) {
-            Map<ByteKey, byte[]> input = inputs.get(index);
-            byte[] witnessUtxo = input.get(new ByteKey(new byte[] { 0x01 }));
-            if (witnessUtxo != null && witnessUtxo.length >= 8) {
-                long satoshi = ByteBuffer.wrap(witnessUtxo, 0, 8).order(ByteOrder.LITTLE_ENDIAN).getLong();
-                return Coin.valueOf(satoshi);
-            }
-            byte[] nonWitnessUtxo = input.get(new ByteKey(new byte[] { 0x00 }));
-            if (nonWitnessUtxo != null) {
-                Transaction prevTx = new Transaction(params, nonWitnessUtxo);
-                long vout = tx.getInput(index).getOutpoint().getIndex();
-                return prevTx.getOutput((int) vout).getValue();
-            }
-            throw new WalletValidationException("PSBT input " + index + " is missing witness_utxo / non_witness_utxo");
-        }
-    }
-
-    private record ByteKey(byte[] bytes) {
-        @Override
-        public boolean equals(Object o) {
-            return o instanceof ByteKey other && Arrays.equals(bytes, other.bytes);
-        }
-
-        @Override
-        public int hashCode() {
-            return Arrays.hashCode(bytes);
-        }
-    }
-
-    private static final class ByteReader {
-        private final byte[] data;
-        private int pos;
-
-        private ByteReader(byte[] data, int offset) {
-            this.data = data;
-            this.pos = offset;
-        }
-
-        private Map<ByteKey, byte[]> readMap() {
-            Map<ByteKey, byte[]> map = new LinkedHashMap<>();
-            while (pos < data.length) {
-                int keyLen = readCompactSize();
-                if (keyLen == 0) {
-                    return map;
-                }
-                byte[] key = readBytes(keyLen);
-                int valLen = readCompactSize();
-                byte[] val = readBytes(valLen);
-                map.put(new ByteKey(key), val);
-            }
-            throw new WalletValidationException("Unexpected EOF in PSBT map");
-        }
-
-        private int readCompactSize() {
-            if (pos >= data.length) {
-                throw new WalletValidationException("Unexpected EOF reading PSBT compactSize");
-            }
-            int first = data[pos++] & 0xff;
-            if (first < 0xfd) {
-                return first;
-            }
-            if (first == 0xfd) {
-                byte[] b = readBytes(2);
-                return (b[0] & 0xff) | ((b[1] & 0xff) << 8);
-            }
-            if (first == 0xfe) {
-                byte[] b = readBytes(4);
-                return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getInt();
-            }
-            throw new WalletValidationException("Unsupported PSBT 64-bit compactSize");
-        }
-
-        private byte[] readBytes(int len) {
-            if (len < 0 || pos + len > data.length) {
-                throw new WalletValidationException("Invalid PSBT entry length");
-            }
-            byte[] slice = Arrays.copyOfRange(data, pos, pos + len);
-            pos += len;
-            return slice;
-        }
     }
 }

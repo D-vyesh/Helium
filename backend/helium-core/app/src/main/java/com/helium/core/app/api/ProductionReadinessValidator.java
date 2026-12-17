@@ -81,6 +81,9 @@ public class ProductionReadinessValidator implements ApplicationRunner {
                 violations.put(property, "still uses the default shipped in application.yml");
             }
         });
+        if (environment.getProperty("helium.wallet.custody.local-dev.enabled", Boolean.class, false)) {
+            violations.put("helium.wallet.custody.local-dev.enabled", "local dev HD custody provider is forbidden in production/staging");
+        }
         boolean stagingOnly = environment.acceptsProfiles(Profiles.of("staging"))
             && !environment.acceptsProfiles(Profiles.of("production"));
         if (stagingOnly) {
@@ -162,6 +165,8 @@ public class ProductionReadinessValidator implements ApplicationRunner {
                     .orElse(null);
                 if (activeKey == null) {
                     violations.put("wallet_custody_keys." + network.networkCode(), "no ACTIVE custody key configured");
+                } else if ("LOCAL_DEV_HD".equalsIgnoreCase(activeKey.provider())) {
+                    violations.put("wallet_custody_keys." + network.networkCode(), "LOCAL_DEV_HD custody provider cannot be active in production");
                 } else if (custodyProviderRouter != null) {
                     try {
                         custodyProviderRouter.requiredProvider(activeKey.provider());

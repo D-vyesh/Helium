@@ -66,5 +66,6 @@ lib/                API client and types, WebSocket streams, query keys,
 
 ## Not built yet
 
-- **Withdrawal address allowlist and admin governance queue.** Their endpoints are on an unmerged backend branch; add the UI once it lands.
-- **Native higher-timeframe candles.** The current backend serves only 1-minute candles. The chart asks for the chosen timeframe first and, if that's refused, rolls 1-minute candles up itself.
+- **Admin governance queue.** The maker-checker endpoints exist (`/api/v1/admin/governance/approvals`), but no page calls them yet.
+
+The backend now serves candles for all 9 timeframes. The chart still rolls 1-minute candles up itself if a timeframe request fails, and the mock API (`testing/e2e/mock-api.mjs`) serves only 1-minute candles, so that fallback is what you see in `web:mock`.
