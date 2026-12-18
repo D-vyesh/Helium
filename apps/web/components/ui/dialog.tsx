@@ -32,7 +32,11 @@ export function Dialog({
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[#03050a]/70 animate-fade-in" />
         <DialogPrimitive.Content
           className={cn(
-            "glass fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl p-5 outline-none animate-scale-in",
+            // Centred with the `translate` property, not `transform`: the
+            // scale-in keyframes set `transform` (fill-mode both), which would
+            // otherwise replace a translate-x/y utility and push the dialog
+            // off-centre.
+            "glass fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] overflow-y-auto rounded-xl p-5 outline-none [translate:-50%_-50%] animate-scale-in",
             size === "sm" && "max-w-sm",
             size === "md" && "max-w-lg",
             size === "lg" && "max-w-2xl"
