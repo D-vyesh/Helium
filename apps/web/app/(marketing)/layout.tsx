@@ -1,4 +1,5 @@
 import { HeliumWordmark } from "@/components/brand/helium-mark";
+import { MarketingFooterAuthLinks } from "@/features/marketing/components/auth-actions";
 import { SiteHeader } from "@/features/marketing/components/site-header";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -38,12 +39,7 @@ export default function MarketingLayout({ children }: Readonly<{ children: React
             <Link className="text-mist hover:text-pearl" href="/#api">
               API
             </Link>
-            <Link className="text-mist hover:text-pearl" href="/login">
-              Log in
-            </Link>
-            <Link className="text-mist hover:text-pearl" href="/signup">
-              Create account
-            </Link>
+            <MarketingFooterAuthLinks />
           </nav>
         </div>
       </footer>

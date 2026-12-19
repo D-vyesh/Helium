@@ -2,7 +2,7 @@
 
 import { HeliumWordmark } from "@/components/brand/helium-mark";
 import { ButtonLink } from "@/components/ui/button";
-import { useAuthStore } from "@/features/auth/store";
+import { useSessionStatus } from "@/features/auth/use-session-status";
 import { cn } from "@/lib/utils/cn";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -15,13 +15,10 @@ const LINKS = [
 ] as const;
 
 export function SiteHeader() {
-  const user = useAuthStore((state) => state.user);
-  // The session profile is persisted in localStorage; wait for mount so server and client render the same first frame.
-  const [mounted, setMounted] = useState(false);
+  const { isAuthenticated } = useSessionStatus();
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
     const onScroll = () => setScrolled(window.scrollY > 8);
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -42,7 +39,7 @@ export function SiteHeader() {
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-2">
-          {mounted && user ? (
+          {isAuthenticated ? (
             <ButtonLink href="/dashboard" size="sm">
               Go to overview
             </ButtonLink>

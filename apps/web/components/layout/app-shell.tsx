@@ -12,7 +12,7 @@ import { heliumApi } from "@/lib/api/client";
 import { canUseAdmin } from "@/lib/auth/roles";
 import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils/cn";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronsLeft, ChevronsRight, KeyRound, LogOut, Menu, Settings, User } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -204,12 +204,14 @@ function RailLink({ item, pathname, collapsed }: Readonly<{ item: NavItem; pathn
 
 function TopBar() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const user = useAuthStore((state) => state.user);
   const endSession = useAuthStore((state) => state.endSession);
   const logout = useMutation({
     mutationFn: heliumApi.logout,
     onSettled: () => {
       endSession();
+      queryClient.clear();
       router.push("/login");
     }
   });

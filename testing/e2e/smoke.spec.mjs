@@ -107,6 +107,23 @@ test.describe("signed-in pages", () => {
       await expectAccessible(page);
     });
   }
+
+  test("home hides create account and log in options when signed in @mobile", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("link", { name: "Go to overview" }).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: /create account/i })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /^log in$/i })).toHaveCount(0);
+    await expectAccessible(page);
+  });
+
+  test("signed-in visitors are redirected away from signup and login", async ({ page }) => {
+    await page.goto("/signup");
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByText("Estimated portfolio value")).toBeVisible();
+
+    await page.goto("/login?next=%2Fwallet");
+    await expect(page).toHaveURL(/\/wallet$/);
+  });
 });
 
 test.describe("flows", () => {

@@ -1,6 +1,7 @@
 import { ScrollRegion } from "@/components/ui/scroll-region";
 import { ButtonLink } from "@/components/ui/button";
 import { MarketTable } from "@/features/market-data/components/market-table";
+import { MarketingClosingCta, MarketingHeroActions } from "@/features/marketing/components/auth-actions";
 import { HeroCell } from "@/features/marketing/components/hero-cell";
 import { TerminalPreview } from "@/features/marketing/components/terminal-preview";
 import { KeyRound, MailCheck, ScrollText, ShieldCheck, UserCheck } from "lucide-react";
@@ -72,14 +73,7 @@ export default function HomePage() {
               Live order books on major coins against USDT, two-step sign-in, and a double-entry ledger reconciled against the blockchain behind
               every balance.
             </p>
-            <div className="mt-9 flex flex-wrap gap-3">
-              <ButtonLink href="/signup" size="lg">
-                Create account
-              </ButtonLink>
-              <ButtonLink href="#markets" size="lg" variant="secondary">
-                See live markets
-              </ButtonLink>
-            </div>
+            <MarketingHeroActions />
           </div>
           <HeroCell className="w-full max-w-[520px] justify-self-center lg:justify-self-end" />
         </div>
@@ -157,15 +151,7 @@ export default function HomePage() {
       <section className="mx-auto max-w-[1200px] px-5 pb-24 sm:px-8">
         <div className="panel-raised relative overflow-hidden rounded-xl px-7 py-12 sm:px-12">
           <div aria-hidden className="spectrum-hairline absolute inset-x-0 top-0 h-px opacity-80" />
-          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-            <div>
-              <h2 className="text-title-lg font-semibold text-pearl sm:text-display-md">Open an account in a couple of minutes.</h2>
-              <p className="mt-2 text-sm text-mist">All you need is an email address. Verify it, then add two-step verification from Settings.</p>
-            </div>
-            <ButtonLink className="shrink-0" href="/signup" size="lg">
-              Create account
-            </ButtonLink>
-          </div>
+          <MarketingClosingCta />
         </div>
       </section>
     </>

@@ -11,12 +11,36 @@ export type AuthTokens = {
 };
 
 type SessionClearedListener = () => void;
+type TokenStoreListener = () => void;
 
 const listeners = new Set<SessionClearedListener>();
+const tokenListeners = new Set<TokenStoreListener>();
+
+function notifyTokenListeners(): void {
+  tokenListeners.forEach((listener) => listener());
+}
 
 export function onSessionCleared(listener: SessionClearedListener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export function subscribeAuthTokens(listener: TokenStoreListener): () => void {
+  tokenListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === STORAGE_KEY) {
+      listener();
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    tokenListeners.delete(listener);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
+  };
 }
 
 export function getAuthTokens(): AuthTokens | null {
@@ -41,6 +65,7 @@ export function setAuthTokens(tokens: AuthTokens): void {
     return;
   }
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+  notifyTokenListeners();
 }
 
 export function clearAuthSession(): void {
@@ -48,5 +73,6 @@ export function clearAuthSession(): void {
     return;
   }
   window.localStorage.removeItem(STORAGE_KEY);
+  notifyTokenListeners();
   listeners.forEach((listener) => listener());
 }

@@ -1,16 +1,19 @@
 "use client";
 
+import { HeliumMark } from "@/components/brand/helium-mark";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { PasswordInput } from "@/components/ui/password-input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { heliumApi } from "@/lib/api/client";
 import { errorMessage } from "@/lib/api/errors";
 import type { LoginResponse, MfaChallengeResponse } from "@/lib/api/types";
 import { safeNextPath } from "@/lib/auth/redirect";
+import { queryKeys } from "@/lib/query/keys";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, MailCheck } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -30,6 +33,7 @@ import {
   totpCodeSchema
 } from "../schemas";
 import { useAuthStore } from "../store";
+import { useSessionStatus } from "../use-session-status";
 
 type LoginValues = z.infer<typeof loginSchema>;
 type SignupValues = z.infer<typeof signupSchema>;
@@ -51,9 +55,11 @@ const PASSWORD_HINT = "At least 12 characters.";
 
 export function LoginForm() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const params = useSearchParams();
   const next = safeNextPath(params.get("next"));
   const startSession = useAuthStore((state) => state.startSession);
+  const { isChecking, isConfirmed } = useSessionStatus();
   const [mfaSessionToken, setMfaSessionToken] = useState<string | null>(null);
   const form = useForm<LoginValues>({ resolver: zodResolver(loginSchema), defaultValues: { email: "", password: "" } });
   const login = useMutation({
@@ -63,10 +69,22 @@ export function LoginForm() {
         setMfaSessionToken((response as MfaChallengeResponse).mfaSessionToken);
         return;
       }
-      startSession(response as LoginResponse);
+      const loginResponse = response as LoginResponse;
+      startSession(loginResponse);
+      queryClient.setQueryData(queryKeys.session, { ...loginResponse.user, roles: loginResponse.roles });
       router.replace(next);
     }
   });
+
+  useEffect(() => {
+    if (isConfirmed) {
+      router.replace(next);
+    }
+  }, [isConfirmed, next, router]);
+
+  if (isChecking || isConfirmed) {
+    return <AuthRedirectSplash />;
+  }
 
   if (mfaSessionToken) {
     return <TotpChallengeForm mfaSessionToken={mfaSessionToken} next={next} onCancel={() => setMfaSessionToken(null)} />;
@@ -128,12 +146,15 @@ export function TotpChallengeForm({
   onCancel
 }: Readonly<{ mfaSessionToken: string; next?: string; onCancel?: () => void }>) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const startSession = useAuthStore((state) => state.startSession);
   const [useBackup, setUseBackup] = useState(false);
   const totpForm = useForm<TotpChallengeValues>({ resolver: zodResolver(totpChallengeSchema), defaultValues: { code: "" } });
   const backupForm = useForm<BackupCodeValues>({ resolver: zodResolver(backupCodeSchema), defaultValues: { backupCode: "" } });
   const finish = (response: unknown) => {
-    startSession(response as LoginResponse);
+    const loginResponse = response as LoginResponse;
+    startSession(loginResponse);
+    queryClient.setQueryData(queryKeys.session, { ...loginResponse.user, roles: loginResponse.roles });
     router.replace(next);
   };
   const totpChallenge = useMutation({ mutationFn: (values: TotpChallengeValues) => heliumApi.totpChallenge(mfaSessionToken, values.code), onSuccess: finish });
@@ -203,6 +224,8 @@ export function TotpChallengeForm({
 /* ------------------------------------------------------------------------ */
 
 export function SignupForm() {
+  const router = useRouter();
+  const { isChecking, isConfirmed } = useSessionStatus();
   const [submittedEmail, setSubmittedEmail] = useState<string | null>(null);
   const form = useForm<SignupValues>({ resolver: zodResolver(signupSchema), defaultValues: { email: "", password: "", confirmPassword: "" } });
   const codeForm = useForm<EmailVerificationValues>({ resolver: zodResolver(emailVerificationSchema), defaultValues: { token: "" } });
@@ -212,6 +235,16 @@ export function SignupForm() {
     mutationFn: (email: string) => heliumApi.resendVerification(email),
     onSuccess: () => toast("Verification email sent again", "success")
   });
+
+  useEffect(() => {
+    if (isConfirmed) {
+      router.replace("/dashboard");
+    }
+  }, [isConfirmed, router]);
+
+  if (isChecking || isConfirmed) {
+    return <AuthRedirectSplash />;
+  }
 
   if (submittedEmail) {
     if (verify.isSuccess) {
@@ -413,6 +446,7 @@ export function ResetPasswordForm() {
 /* ------------------------------------------------------------------------ */
 
 export function EmailVerificationForm() {
+  const { isAuthenticated } = useSessionStatus();
   const params = useSearchParams();
   const linkToken = params.get("token") ?? "";
   const form = useForm<EmailVerificationValues>({ resolver: zodResolver(emailVerificationSchema), defaultValues: { token: linkToken } });
@@ -432,8 +466,8 @@ export function EmailVerificationForm() {
   if (verify.isSuccess) {
     return (
       <AuthPanel description="Your email address is confirmed and your account is active." icon={<Check aria-hidden className="h-5 w-5" />} title="Email verified">
-        <ButtonLink className="w-full" href="/login" size="lg">
-          Log in
+        <ButtonLink className="w-full" href={isAuthenticated ? "/dashboard" : "/login"} size="lg">
+          {isAuthenticated ? "Go to overview" : "Log in"}
         </ButtonLink>
       </AuthPanel>
     );
@@ -446,8 +480,8 @@ export function EmailVerificationForm() {
     <AuthPanel
       description={linkToken ? undefined : "Paste the code from your verification email, or open the link in that email."}
       footer={
-        <Link className={linkClass} href="/login">
-          Back to log in
+        <Link className={linkClass} href={isAuthenticated ? "/dashboard" : "/login"}>
+          {isAuthenticated ? "Back to overview" : "Back to log in"}
         </Link>
       }
       title={linkToken ? "We couldn't verify that link" : "Verify your email"}
@@ -699,6 +733,16 @@ function CopyButton({ value, label, iconOnly = false }: Readonly<{ value: string
       <Icon aria-hidden className="h-4 w-4" />
       {iconOnly ? null : copied ? "Copied" : label}
     </Button>
+  );
+}
+
+function AuthRedirectSplash() {
+  return (
+    <div aria-busy="true" className="flex flex-col items-center gap-4 py-12 text-center" role="status">
+      <HeliumMark className="h-10 w-10" />
+      <Skeleton className="h-1 w-32 rounded-full" />
+      <span className="sr-only">Redirecting to your account</span>
+    </div>
   );
 }
 
